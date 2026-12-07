@@ -1,4 +1,4 @@
--- ss-pilot: progress board schema (DRAFT)
+-- job-agent-coordinator: progress board schema
 --
 -- Status: APPLIED on 2026-12-07 to the Supabase project
 -- "job-agent-coordinator" (ref efpzfgrzimgtnuubzepb, region ap-northeast-1

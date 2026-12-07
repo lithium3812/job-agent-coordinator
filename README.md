@@ -1,4 +1,4 @@
-# ss-pilot — 空き時間共有アプリ パイロット版
+# job-agent-coordinator — 空き時間共有アプリ パイロット版
 
 求職者×転職エージェントの「空き時間共有」サービスの、パイロット版リポジトリ。
 
@@ -32,15 +32,32 @@
 
 ## ディレクトリ
 
-- `supabase/schema.sql` — DBスキーマとRLSポリシーのドラフト
-  （Supabaseプロジェクト自体は未作成。認証情報も未発行のため、
-  適用はプロジェクト作成後）
+- `supabase/schema.sql` — DBスキーマとRLSポリシー
+  （適用済み。下記の「状況」参照）
 - `web/` — 進捗ボードの最小フロントエンド（静的HTML + Supabase JS client）。
-  設定値はプレースホルダで、実キーは入れない。
+  マジックリンク認証、初回の利用区分（求職者／エージェント）選択、
+  進捗の一覧・追加・編集まで配線済み。実キーは `web/config.js`
+  （git管理外）にのみ置く。
 
-## セットアップ（予定）
+## 状況（2026-12-07）
 
-1. Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
+- Supabaseプロジェクト `job-agent-coordinator`（東京リージョン）に
+  `supabase/schema.sql` を適用済み。テーブル・RLS・ポリシー11件・
+  Data API の grant まで確認済み。
+- フロントエンドの配線は完了。ただし `web/config.js` への実キー設定が
+  まだのため、ブラウザでの実動作は未確認。
+  - Management API 用トークンに `api_gateway_keys_read` 権限がなく、
+    API経由で publishable key を取得できない。ダッシュボード
+    （Settings → API Keys）からキーを控えて `web/config.js` に
+    設定する必要がある。
+  - そのキー設定後に、テストユーザーでのRLS検証
+    （承認済みエージェントの読み書き／求職者の閲覧／未承認者の不可視）
+    を行う。
+  - マジックリンクのメール配送自体は、この環境からはテストできない。
+
+## セットアップ
+
+1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
 2. `web/config.js` にプロジェクトURLと publishable key を設定する
    （このファイルはコミットしない）。
 3. `web/` を任意の静的ホスティングで配信する。

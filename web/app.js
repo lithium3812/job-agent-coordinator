@@ -1,4 +1,4 @@
-// ss-pilot progress board — skeleton.
+// job-agent-coordinator progress board.
 // Requires config.js (see config.example.js) and the schema in
 // ../supabase/schema.sql applied to the Supabase project.
 
@@ -6,25 +6,87 @@ const { supabaseUrl, supabaseAnonKey } = window.SS_CONFIG || {};
 const supabase = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
 
 const $ = (id) => document.getElementById(id);
+const ROLE_STORAGE_KEY = "job-agent-coordinator-role";
+
+let currentUser = null;
+let currentRole = null;     // "seeker" | "agent"
+let currentSeekerId = null; // seeker whose records the board shows / writes
 
 async function refreshSession() {
   const { data: { session } } = await supabase.auth.getSession();
-  const loggedIn = Boolean(session);
-  $("login-section").classList.toggle("hidden", loggedIn);
-  $("board-section").classList.toggle("hidden", !loggedIn);
-  if (loggedIn) {
-    $("current-user").textContent = session.user.email;
-    await loadRecords(session.user);
+  currentUser = session?.user ?? null;
+
+  $("login-section").classList.toggle("hidden", Boolean(currentUser));
+  $("session-section").classList.toggle("hidden", !currentUser);
+  $("role-section").classList.add("hidden");
+  $("board-section").classList.add("hidden");
+  if (!currentUser) return;
+
+  $("current-user").textContent = currentUser.email;
+  currentRole = await detectRole(currentUser);
+  if (!currentRole) {
+    // First sign-in: no seekers/agents row yet. Ask for the role once;
+    // chooseRole() creates the matching row.
+    $("role-section").classList.remove("hidden");
+    return;
   }
+  localStorage.setItem(ROLE_STORAGE_KEY, currentRole);
+  await enterBoard();
 }
 
-// The pilot has exactly one seeker. If the current user is the seeker,
-// records are theirs; if they are an approved agent, RLS returns the
-// records of the seeker(s) who approved them. We take the first
-// seeker_id present, which is unambiguous at pilot scale.
-let currentSeekerId = null;
+// The database row is the source of truth for the role; localStorage only
+// mirrors it. A row exists only after the user picked a role once.
+async function detectRole(user) {
+  const [seeker, agent] = await Promise.all([
+    supabase.from("seekers").select("id").eq("id", user.id).maybeSingle(),
+    supabase.from("agents").select("id").eq("id", user.id).maybeSingle(),
+  ]);
+  if (seeker.data) return "seeker";
+  if (agent.data) return "agent";
+  return null;
+}
 
-async function loadRecords(user) {
+async function chooseRole(role) {
+  const table = role === "seeker" ? "seekers" : "agents";
+  const { error } = await supabase.from(table).insert({ id: currentUser.id });
+  if (error) {
+    $("role-message").textContent = "登録に失敗しました: " + error.message;
+    return;
+  }
+  currentRole = role;
+  localStorage.setItem(ROLE_STORAGE_KEY, role);
+  $("role-section").classList.add("hidden");
+  await enterBoard();
+}
+
+async function enterBoard() {
+  $("board-section").classList.remove("hidden");
+  currentSeekerId = await resolveSeekerId();
+  if (!currentSeekerId) {
+    $("board-message").textContent =
+      "承認された求職者がまだいません。求職者に承認されると、ここに進捗が表示されます。";
+  }
+  await loadRecords();
+}
+
+// Whose records does the form write to? For the seeker it is themselves.
+// For an agent it is the seeker who approved them, resolved through the
+// seeker_agents approval link (the pilot has exactly one seeker).
+async function resolveSeekerId() {
+  if (currentRole === "seeker") return currentUser.id;
+  const { data, error } = await supabase
+    .from("seeker_agents")
+    .select("seeker_id")
+    .eq("agent_id", currentUser.id)
+    .limit(1);
+  if (error || !data || data.length === 0) return null;
+  return data[0].seeker_id;
+}
+
+// RLS does the filtering: the seeker reads their own records, an approved
+// agent reads the records of the seeker(s) who approved them, everyone
+// else reads nothing.
+async function loadRecords() {
   const { data, error } = await supabase
     .from("progress_records")
     .select("*")
@@ -33,9 +95,6 @@ async function loadRecords(user) {
     $("board-message").textContent = "読み込みに失敗しました: " + error.message;
     return;
   }
-  if (data.length > 0) currentSeekerId = data[0].seeker_id;
-  else if (await isSeeker(user)) currentSeekerId = user.id;
-
   const body = $("records-body");
   body.innerHTML = "";
   for (const r of data) {
@@ -54,15 +113,6 @@ async function loadRecords(user) {
     tr.appendChild(td);
     body.appendChild(tr);
   }
-}
-
-async function isSeeker(user) {
-  const { data } = await supabase
-    .from("seekers")
-    .select("id")
-    .eq("id", user.id)
-    .maybeSingle();
-  return Boolean(data);
 }
 
 function fillForm(r) {
@@ -86,7 +136,12 @@ function resetForm() {
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("login-email").value;
-  const { error } = await supabase.auth.signInWithOtp({ email });
+  const { error } = await supabase.auth.signInWithOtp({
+    email,
+    options: {
+      emailRedirectTo: window.location.origin + window.location.pathname,
+    },
+  });
   $("login-message").textContent = error
     ? "送信に失敗しました: " + error.message
     : "ログインリンクを送信しました。メールを確認してください。";
@@ -94,21 +149,26 @@ $("login-form").addEventListener("submit", async (e) => {
 
 $("logout-button").addEventListener("click", async () => {
   await supabase.auth.signOut();
+  currentRole = null;
+  currentSeekerId = null;
+  localStorage.removeItem(ROLE_STORAGE_KEY);
   await refreshSession();
 });
+
+$("role-seeker").addEventListener("click", () => chooseRole("seeker"));
+$("role-agent").addEventListener("click", () => chooseRole("agent"));
 
 $("form-cancel").addEventListener("click", resetForm);
 
 $("record-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const { data: { user } } = await supabase.auth.getUser();
   const payload = {
     company: $("record-company").value,
     role: $("record-role").value || null,
     stage: $("record-stage").value,
     next_date: $("record-next-date").value || null,
     memo: $("record-memo").value || null,
-    updated_by: user.id,
+    updated_by: currentUser.id,
   };
   const id = $("record-id").value;
   let result;
@@ -129,7 +189,7 @@ $("record-form").addEventListener("submit", async (e) => {
   }
   $("board-message").textContent = "保存しました。";
   resetForm();
-  await loadRecords(user);
+  await loadRecords();
 });
 
 supabase.auth.onAuthStateChange(() => refreshSession());

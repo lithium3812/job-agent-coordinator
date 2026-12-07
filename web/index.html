@@ -17,7 +17,7 @@
 <body>
   <h1>進捗ボード（パイロット）</h1>
 
-  <!-- Login (magic link). Placeholder until the Supabase project exists. -->
+  <!-- Login (magic link) -->
   <section id="login-section">
     <p>メールアドレスにログインリンクを送ります。</p>
     <form id="login-form">
@@ -28,10 +28,23 @@
     <p id="login-message"></p>
   </section>
 
+  <!-- Signed-in header -->
+  <section id="session-section" class="hidden">
+    <p><span id="current-user"></span> <button id="logout-button" type="button">ログアウト</button></p>
+  </section>
+
+  <!-- First sign-in: pick a role once. The choice creates the matching
+       row in seekers / agents and is stored in localStorage. -->
+  <section id="role-section" class="hidden">
+    <h2>利用区分の選択</h2>
+    <p>初回のみ、どちらとして使うか選んでください。</p>
+    <button id="role-seeker" type="button">求職者として使う</button>
+    <button id="role-agent" type="button">エージェントとして使う</button>
+    <p id="role-message"></p>
+  </section>
+
   <!-- Board -->
   <section id="board-section" class="hidden">
-    <p><span id="current-user"></span> <button id="logout-button" type="button">ログアウト</button></p>
-
     <h2>選考進捗</h2>
     <table>
       <thead>
