@@ -11,6 +11,21 @@
 -- has SELECT/INSERT/DELETE only on holds, anon has nothing; RLS behaviour
 -- checked with simulated PostgREST claims in a rolled-back transaction.
 --
+-- 2026-12-08: the "Data API grants" block below was tightened to the
+-- minimal set the app uses and APPLIED to the same project. Verified:
+-- anon has no grants on any public table; authenticated has seekers and
+-- agents SELECT/INSERT, seeker_agents SELECT, progress_records
+-- SELECT/INSERT plus UPDATE on (company, role, stage, next_date, memo,
+-- updated_by) only; holds unchanged. A 39-check matrix with simulated
+-- PostgREST claims (board and holds flows still work; delete, truncate,
+-- non-editable columns, approval changes and all anon access fail with
+-- 42501) passed in a rolled-back transaction; row counts unchanged.
+--
+-- Not changed: the default privileges owned by supabase_admin still grant
+-- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
+-- and authenticated. Every new table must revoke explicitly, as holds and
+-- the grants block below do.
+--
 -- Model:
 --   seekers            -- job seekers (pilot: exactly one row in practice)
 --   agents             -- recruitment agents
@@ -176,16 +191,34 @@ create trigger progress_records_touch
   for each row execute function public.touch_updated_at();
 
 -- ---------------------------------------------------------------------------
--- Data API grants (applied 2026-12-07)
--- The project was created with "Grant API access to new tables
--- automatically" OFF, so authenticated access is granted explicitly here.
--- Row Level Security above still decides which rows each user can touch;
--- the anon role receives no grants.
+-- Data API grants (minimal set, applied 2026-12-08; replaces the broad
+-- select/insert/update/delete grants of 2026-12-07)
+-- Only what web/app.js actually does is granted. Row Level Security above
+-- still decides which rows each user can touch.
+--   * The project's default privileges also hand TRUNCATE / REFERENCES /
+--     TRIGGER (and, for authenticated, full DML) to anon and authenticated
+--     on new public tables, so everything is revoked first. TRUNCATE in
+--     particular bypasses RLS. anon ends with no grants at all.
+--   * seekers / agents: read (role detection, agents policy subquery) and
+--     insert (first-sign-in role choice). No update / delete.
+--   * seeker_agents: read only. The "seeker creates approvals" and
+--     "seeker removes approvals" policies stay but are dormant: approvals
+--     are made with admin SQL (postgres), not from the app. Grant
+--     insert / delete again if an approval screen is added.
+--   * progress_records: read, insert, and UPDATE limited to the columns the
+--     edit form writes, so id / seeker_id / created_at / updated_at cannot
+--     be rewritten through the API (updated_at is set by the trigger, which
+--     needs no column grant). No delete: "seeker deletes own progress" is
+--     dormant until a delete feature exists and DELETE is granted again.
 -- ---------------------------------------------------------------------------
-grant select, insert, update, delete on public.seekers to authenticated;
-grant select, insert, update, delete on public.agents to authenticated;
-grant select, insert, update, delete on public.seeker_agents to authenticated;
-grant select, insert, update, delete on public.progress_records to authenticated;
+revoke all on public.seekers, public.agents, public.seeker_agents, public.progress_records
+  from anon, authenticated;
+grant select, insert on public.seekers to authenticated;
+grant select, insert on public.agents to authenticated;
+grant select on public.seeker_agents to authenticated;
+grant select, insert on public.progress_records to authenticated;
+grant update (company, role, stage, next_date, memo, updated_by)
+  on public.progress_records to authenticated;
 
 -- ===========================================================================
 -- Tentative holds (仮押さえ) — added 2026-12-08

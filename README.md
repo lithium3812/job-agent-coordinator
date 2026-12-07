@@ -103,6 +103,32 @@
 - 画面はスタブのバックエンドを使ったヘッドレスブラウザで確認済み。
   実ユーザー・実Supabaseでのブラウザ動作は未確認。
 
+## 状況（2026-12-08：権限の最小化）
+
+- 元の4テーブルに残っていたプロジェクト既定の広い権限（anon にも
+  TRUNCATE / REFERENCES / TRIGGER、authenticated に全操作）を取り消し、
+  アプリが実際に使う操作だけを付与し直した（`supabase/schema.sql` の
+  「Data API grants」節）。本番プロジェクトに適用済み。
+  - anon：全テーブルで権限なし。
+  - `seekers` / `agents`：SELECT / INSERT（利用区分の判定と初回登録）。
+  - `seeker_agents`：SELECT のみ。承認の追加・削除は管理者のSQLで行う
+    （求職者用の承認ポリシーは残してあるが、権限がないため現在は無効）。
+  - `progress_records`：SELECT / INSERT と、編集フォームが書く列
+    （company, role, stage, next_date, memo, updated_by）だけの UPDATE。
+    DELETE は付与しない（削除機能を作るときに付与し直す）。
+  - `holds`：変更なし（SELECT / INSERT / DELETE）。
+- 変更前は、ログイン済みの利用者なら誰でも `progress_records` を
+  TRUNCATE できる状態だった（TRUNCATE は RLS を通らない）。
+- 検証はこれまでと同じ方式（role ＋ JWTクレーム、最後に例外で必ず
+  ロールバック）で39項目を実施し、全件合格：役割登録／承認済み
+  エージェントの進捗の追加・閲覧・編集（updated_at はトリガーで更新）／
+  求職者の閲覧／仮押さえの作成・解除・取消／未承認エージェントの
+  不可視（0件）と更新不可（0件）／削除・TRUNCATE・編集対象外の列の
+  更新・承認の変更・anon の全操作は権限エラー（42501）。
+  全テーブルと `auth.users` の件数が検証前と同じであることを確認した。
+- 未対応：将来作るテーブルには、プロジェクトの既定権限で再び広い権限が
+  付く。新しいテーブルでは `holds` と同様に明示的に取り消すこと。
+
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
