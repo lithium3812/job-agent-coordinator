@@ -1,0 +1,6 @@
+# Local Supabase config with real keys — never commit.
+web/config.js
+
+# OS / editor noise
+.DS_Store
+*.swp
