@@ -1,8 +1,9 @@
 -- ss-pilot: progress board schema (DRAFT)
 --
--- Status: the Supabase project for this app has NOT been created yet and
--- no credentials have been issued. This file is a design draft to apply
--- once the project exists. Do not treat it as deployed.
+-- Status: APPLIED on 2026-12-07 to the Supabase project
+-- "job-agent-coordinator" (ref efpzfgrzimgtnuubzepb, region ap-northeast-1
+-- Tokyo), together with the Data API grants at the bottom of this file.
+-- Verified after application: all tables present, RLS enabled, 11 policies.
 --
 -- Model:
 --   seekers            -- job seekers (pilot: exactly one row in practice)
@@ -165,3 +166,15 @@ $$;
 create trigger progress_records_touch
   before update on public.progress_records
   for each row execute function public.touch_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- Data API grants (applied 2026-12-07)
+-- The project was created with "Grant API access to new tables
+-- automatically" OFF, so authenticated access is granted explicitly here.
+-- Row Level Security above still decides which rows each user can touch;
+-- the anon role receives no grants.
+-- ---------------------------------------------------------------------------
+grant select, insert, update, delete on public.seekers to authenticated;
+grant select, insert, update, delete on public.agents to authenticated;
+grant select, insert, update, delete on public.seeker_agents to authenticated;
+grant select, insert, update, delete on public.progress_records to authenticated;
