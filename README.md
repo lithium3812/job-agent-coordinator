@@ -44,20 +44,25 @@
 - Supabaseプロジェクト `job-agent-coordinator`（東京リージョン）に
   `supabase/schema.sql` を適用済み。テーブル・RLS・ポリシー11件・
   Data API の grant まで確認済み。
-- フロントエンドの配線は完了。ただし `web/config.js` への実キー設定が
-  まだのため、ブラウザでの実動作は未確認。
-  - Management API 用トークンに `api_gateway_keys_read` 権限がなく、
-    API経由で publishable key を取得できない。ダッシュボード
-    （Settings → API Keys）からキーを控えて `web/config.js` に
-    設定する必要がある。
-  - そのキー設定後に、テストユーザーでのRLS検証
-    （承認済みエージェントの読み書き／求職者の閲覧／未承認者の不可視）
-    を行う。
-  - マジックリンクのメール配送自体は、この環境からはテストできない。
+- フロントエンドの配線は完了。`web/config.js`（git管理外）に実キーを
+  設定済み。
+  - Management API 用トークンに `api_gateway_keys_read` 権限がないため
+    publishable key はAPI経由で取得できず、ダッシュボード
+    （Settings → API Keys）から控えたものを設定した。
+  - RLS検証は2026-12-07に実施し、全件合格。PostgRESTが実際に使う
+    方式（role = authenticated ＋ JWTクレームで auth.uid() を再現）で
+    テスト用レコードを操作し、承認済みエージェントの書き込みと閲覧／
+    求職者の閲覧／未承認エージェントの不可視（0件）と書き込み拒否を
+    確認した。テストデータは全て削除済み。
+  - 未確認は、実ユーザーでのマジックリンクのメール配送とブラウザ
+    での一連の動作のみ。
+  - 注意：Supabase標準のメール送信は送信数制限が低く、テスト中に
+    レート制限に当たった。パイロット規模（2名）では問題ないが、
+    利用者が増える場合は独自SMTPの接続が必要。
 
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
-2. `web/config.js` にプロジェクトURLと publishable key を設定する
+2. ✅ `web/config.js` にプロジェクトURLと publishable key を設定する
    （このファイルはコミットしない）。
 3. `web/` を任意の静的ホスティングで配信する。
