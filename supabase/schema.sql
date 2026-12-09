@@ -21,6 +21,16 @@
 -- non-editable columns, approval changes and all anon access fail with
 -- 42501) passed in a rolled-back transaction; row counts unchanged.
 --
+-- 2026-12-10: the "Pilot fix round" section at the end of this file was
+-- APPLIED to the same project (via the dashboard SQL editor), together with
+-- the admin values (seeker display_name / availability_url, pilot.settings
+-- row; values not recorded here). Verified from the catalog: 15 policies in
+-- public, trigger agents_pilot_auto_link present, authenticated grants
+-- exactly as asserted by supabase/tests/rls_multi_agent.sql (checks
+-- 19b, 31a-31d, 32 all pass), anon has no table grants and no EXECUTE on
+-- seeker_busy_blocks / pilot_link_new_agent. The behavioural part of that
+-- script (checks 01-30) has not yet been run against the live project.
+--
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
 -- and authenticated. Every new table must revoke explicitly, as holds and
@@ -29,9 +39,10 @@
 -- Model:
 --   seekers            -- job seekers (pilot: exactly one row in practice)
 --   agents             -- recruitment agents
---   seeker_agents      -- approval link (permission chain):
---                         a seeker approves an agent; only approved agents
---                         may read/write that seeker's progress records.
+--   seeker_agents      -- connection link (historically "approval"): only
+--                         connected agents may read/write that seeker's
+--                         progress records. Pilot: created automatically
+--                         for every new agent (see "Pilot fix round").
 --   progress_records   -- one row per company the seeker is in process with
 --   holds              -- tentative holds (仮押さえ) on the seeker's free time,
 --                         placed by approved agents, active for 48 hours
@@ -324,3 +335,149 @@ create trigger holds_before_insert
 -- authenticated holds exactly select/insert/delete and anon holds nothing.
 revoke all on public.holds from anon, authenticated;
 grant select, insert, delete on public.holds to authenticated;
+
+-- ===========================================================================
+-- Pilot fix round: multiple agents, auto-connection, hold separation
+-- — added 2026-12-09
+-- ===========================================================================
+-- Status: APPLIED 2026-12-10 (see the header of this file).
+-- Policy count after apply: 15, verified live (holds: 1 replaced; progress_records:
+-- 2 replaced; agents: +1).
+--
+-- What changes:
+--   * seekers / agents get display_name (labels in the UI). seekers also
+--     gets availability_url (PILOT ONLY: replaced by an availability edge
+--     function in the product phase).
+--   * Agents are connected to the pilot seeker automatically: an AFTER
+--     INSERT trigger on agents creates the seeker_agents link from the
+--     private pilot.settings row. Agents who signed up earlier are linked
+--     by a one-time backfill. A link removed by admin SQL stays removed
+--     (the trigger fires once per agent).
+--   * "Approved" in the names below (is_approved_agent, approved_at) now
+--     means "connected"; the names are kept to avoid touching verified
+--     policies.
+--   * progress_records: unchanged visibility. Every connected agent reads
+--     and edits all of the seeker's records. The seeker only reads them
+--     (seeker write policies replaced by agent-only ones). updated_by stays
+--     an internal column and is not shown as attribution in the UI.
+--   * holds: each agent reads only its own holds in detail; the seeker
+--     reads all. Other agents' holds reach an agent only as anonymous busy
+--     blocks (date, start_time, end_time) via seeker_busy_blocks().
+--   * seekers INSERT is revoked: new sign-ins can only become agents. A
+--     user who has both a seekers row and an agents row (the pilot owner
+--     testing both sides) gets both views in the client.
+--   * agents may update their own display_name.
+--
+-- Admin values (set at apply time with admin SQL, never committed):
+--   update public.seekers set display_name = :name, availability_url = :url
+--     where id = :pilot_seeker;
+
+-- M1 people: names for labels; pilot-only availability source
+alter table public.seekers
+  add column display_name text check (display_name is null or btrim(display_name) <> ''),
+  add column availability_url text;
+alter table public.agents
+  add column display_name text check (display_name is null or btrim(display_name) <> '');
+
+-- M4 anonymous busy blocks for connected agents. Returns no id, company,
+-- memo, agent_id, created_at or expires_at; expiry is filtered here.
+-- The caller's own holds are excluded (they come from the table, with
+-- details).
+create or replace function public.seeker_busy_blocks(target_seeker uuid)
+returns table (date date, start_time time, end_time time)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select h.date, h.start_time, h.end_time
+  from public.holds h
+  where h.seeker_id = target_seeker
+    and h.expires_at > now()
+    and h.agent_id <> auth.uid()
+    and (target_seeker = auth.uid() or public.is_approved_agent(target_seeker))
+  order by h.date, h.start_time;
+$$;
+revoke all on function public.seeker_busy_blocks(uuid) from public, anon, authenticated;
+grant execute on function public.seeker_busy_blocks(uuid) to authenticated;
+
+-- holds: detail only for the seeker and the owning connected agent.
+drop policy "seeker or approved agent reads holds" on public.holds;
+create policy "seeker or owning agent reads holds"
+  on public.holds for select
+  using (
+    seeker_id = auth.uid()
+    or (agent_id = auth.uid() and public.is_approved_agent(seeker_id))
+  );
+
+-- progress_records: same visibility; writes by connected agents only
+-- (the seeker's board is read-only).
+drop policy "approved agent or seeker inserts progress" on public.progress_records;
+drop policy "approved agent or seeker updates progress" on public.progress_records;
+create policy "connected agent inserts progress"
+  on public.progress_records for insert
+  with check (public.is_approved_agent(seeker_id) and updated_by = auth.uid());
+create policy "connected agent updates progress"
+  on public.progress_records for update
+  using (public.is_approved_agent(seeker_id))
+  with check (public.is_approved_agent(seeker_id) and updated_by = auth.uid());
+
+-- seekers: no self sign-up as seeker in the pilot. The "seeker inserts own
+-- row" policy stays but is dormant without the grant.
+revoke insert on public.seekers from authenticated;
+
+-- agents: edit own display name only.
+grant update (display_name) on public.agents to authenticated;
+create policy "agent updates own row"
+  on public.agents for update
+  using (id = auth.uid())
+  with check (id = auth.uid());
+
+-- M5 pilot auto-connection. pilot is not an API-exposed schema and has no
+-- grants. Kill switch: update pilot.settings set auto_link_agents = false.
+-- Product-phase removal: drop trigger agents_pilot_auto_link on
+-- public.agents; drop function public.pilot_link_new_agent();
+-- drop schema pilot cascade.
+create schema pilot;
+revoke all on schema pilot from public, anon, authenticated;
+create table pilot.settings (
+  only_row         boolean primary key default true check (only_row),
+  seeker_id        uuid not null references public.seekers (id) on delete cascade,
+  auto_link_agents boolean not null default true
+);
+revoke all on pilot.settings from public, anon, authenticated;
+
+create or replace function public.pilot_link_new_agent()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pilot
+as $$
+begin
+  insert into public.seeker_agents (seeker_id, agent_id)
+  select s.seeker_id, new.id from pilot.settings s where s.auto_link_agents
+  on conflict do nothing;
+  return new; -- no settings row or flag off: agent row created, no link
+end;
+$$;
+revoke all on function public.pilot_link_new_agent() from public, anon, authenticated;
+
+create trigger agents_pilot_auto_link
+  after insert on public.agents
+  for each row execute function public.pilot_link_new_agent();
+
+-- Point pilot.settings at the single pilot seeker (refuses to guess if
+-- there is not exactly one seekers row), then connect agents who signed
+-- up before this round.
+do $$
+begin
+  if (select count(*) from public.seekers) <> 1 then
+    raise exception 'expected exactly one seekers row';
+  end if;
+end;
+$$;
+insert into pilot.settings (seeker_id) select id from public.seekers;
+insert into public.seeker_agents (seeker_id, agent_id)
+select s.seeker_id, a.id from pilot.settings s cross join public.agents a
+where s.auto_link_agents
+on conflict do nothing;
