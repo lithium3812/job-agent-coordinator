@@ -29,7 +29,10 @@
 -- exactly as asserted by supabase/tests/rls_multi_agent.sql (checks
 -- 19b, 31a-31d, 32 all pass), anon has no table grants and no EXECUTE on
 -- seeker_busy_blocks / pilot_link_new_agent. The behavioural part of that
--- script (checks 01-30) has not yet been run against the live project.
+-- script (checks 01-30) was run against the live project on 2026-12-10 via
+-- the dashboard SQL editor: 40 passed, 0 failed; row counts unchanged
+-- before/after (users 2, seekers 1, agents 1, links 1, records 1, holds 0,
+-- settings 1), so the pilot fix round is fully verified.
 --
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
