@@ -986,3 +986,88 @@ grant execute on function public.claim_hold_release_notification(uuid) to servic
 -- status line above for the verified outcome.
 revoke execute on function net.http_get(text, jsonb, jsonb, integer),
   net.http_post(text, jsonb, jsonb, jsonb, integer) from anon, authenticated;
+
+-- ===========================================================================
+-- Progress status (pilot) — added 2026-12-10
+-- ===========================================================================
+-- Status: NOT YET APPLIED.
+--
+-- What changes:
+--   * progress_records gets status text (unscheduled = 日程調整中,
+--     scheduled = 予定あり, awaiting_result = 結果待ち; ASCII codes, the
+--     client maps them to labels) and next_at timestamptz (the 予定あり
+--     datetime). next_date is dropped in the same transaction.
+--   * One consistency CHECK ties them to stage:
+--       - terminal stages (内定 / 見送り / 辞退): status and next_at both null;
+--       - every other stage: status required, and next_at set if and only
+--         if status = 'scheduled'.
+--     Violations raise 23514; the client validates first.
+--   * Backfill of existing rows:
+--       terminal stage                      -> null / null (next_date discarded)
+--       non-terminal with next_date         -> scheduled / next_date 00:00 JST
+--       応募済み / 書類選考 without next_date -> awaiting_result / null
+--       一次 / 二次 / 最終面接 without next_date -> unscheduled / null
+--     The backfill runs with progress_records_touch disabled, so
+--     updated_at (board order, 「最新の進捗」) is not bumped.
+--   * 00:00 JST convention: a next_at whose Asia/Tokyo time is exactly
+--     00:00 means "date known, time unknown" (only produced by the
+--     backfill of a bare date). The client shows it date-only and rejects
+--     00:00 as a typed time, so the marker stays unambiguous.
+--   * Grants: column UPDATE on (status, next_at) for authenticated;
+--     next_date's grant goes away with the column. Policies are unchanged
+--     (still 15): the new columns follow progress_records' row visibility
+--     (the seeker plus every connected agent, no attribution). A 予定あり
+--     datetime is therefore visible to every connected agent.
+--
+-- Rollback (by hand): add next_date date back, set it from
+-- (next_at at time zone 'Asia/Tokyo')::date, drop the two constraints and
+-- the two columns, re-grant update (next_date).
+
+-- P1 columns
+alter table public.progress_records
+  add column status text,
+  add column next_at timestamptz;
+
+-- P2 backfill without bumping updated_at
+alter table public.progress_records disable trigger progress_records_touch;
+update public.progress_records set
+  status = case
+    when stage in ('内定', '見送り', '辞退') then null
+    when next_date is not null then 'scheduled'
+    when stage in ('応募済み', '書類選考') then 'awaiting_result'
+    else 'unscheduled' end,
+  next_at = case
+    when stage not in ('内定', '見送り', '辞退') and next_date is not null
+    then (next_date + time '00:00') at time zone 'Asia/Tokyo' end;
+alter table public.progress_records enable trigger progress_records_touch;
+
+do $$
+declare
+  v_uns int; v_sch int; v_awt int; v_term int; v_conv int; v_disc int;
+begin
+  select count(*) filter (where status = 'unscheduled'),
+         count(*) filter (where status = 'scheduled'),
+         count(*) filter (where status = 'awaiting_result'),
+         count(*) filter (where status is null),
+         count(*) filter (where next_date is not null and next_at is not null),
+         count(*) filter (where next_date is not null and next_at is null)
+    into v_uns, v_sch, v_awt, v_term, v_conv, v_disc
+    from public.progress_records;
+  raise notice 'progress status backfill: unscheduled=%, scheduled=%, awaiting_result=%, terminal (null)=%; next_date converted to 00:00 JST=%, discarded=%',
+    v_uns, v_sch, v_awt, v_term, v_conv, v_disc;
+end;
+$$;
+
+-- P3 constraints (validated against the backfilled rows)
+alter table public.progress_records
+  add constraint progress_records_status_check
+    check (status is null or status in ('unscheduled', 'scheduled', 'awaiting_result')),
+  add constraint progress_records_status_consistent check (
+    case when stage in ('内定', '見送り', '辞退')
+      then status is null and next_at is null
+      else status is not null and (status = 'scheduled') = (next_at is not null)
+    end);
+
+-- P4 drop the old column (its column grant goes with it), then grants
+alter table public.progress_records drop column next_date;
+grant update (status, next_at) on public.progress_records to authenticated;

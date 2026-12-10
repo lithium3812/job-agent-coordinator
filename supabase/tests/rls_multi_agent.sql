@@ -16,7 +16,12 @@
 -- (33a then expects 4 triggers on holds). The responses in 34a/34f/34j fire
 -- the AFTER UPDATE notify trigger and the seeker's release in 34j the AFTER
 -- DELETE one; as above, pg_net sends only after COMMIT, so nothing is sent.
--- Expected total: 57 checks.
+-- Checks 35a-35i need the "Progress status (pilot)" section applied too
+-- (status / next_at, consistency CHECKs, next_date dropped; 31c then
+-- expects next_at and status instead of next_date). The record fixtures of
+-- checks 08-15 carry status = 'awaiting_result' so that a CHECK failure
+-- (23514) cannot mask the RLS result those checks expect.
+-- Expected total: 66 checks.
 --
 -- Personas use PostgREST's method: set role authenticated (or anon) plus
 -- request.jwt.claims, so auth.uid() returns the persona's id.
@@ -67,6 +72,9 @@ declare
   r_e uuid;  -- B 16:00-17:00 (confirmed, then deleted by admin in 34j)
   st2 text;
   msg2 text;
+  rec_p uuid;      -- A's 二次面接 / scheduled record (35a, 35g)
+  ts timestamptz;  -- day 14:00 Asia/Tokyo
+  st3 text;
 begin
   -- ---------------------------------------------------------- fixtures
   insert into auth.users (id, email, aud, role) values
@@ -154,15 +162,15 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
   set local role authenticated;
   begin
-    insert into public.progress_records (seeker_id, company, stage, updated_by)
-      values (s, '会社X', '応募済み', a) returning id into rec_a;
+    insert into public.progress_records (seeker_id, company, stage, status, updated_by)
+      values (s, '会社X', '応募済み', 'awaiting_result', a) returning id into rec_a;
     st := 'ok';
   exception when others then st := sqlstate; end;
   res := res || format('%s 08 A inserts record for S -> ok (%s)', case when st = 'ok' then 'PASS' else 'FAIL' end, st);
-  begin insert into public.progress_records (seeker_id, company, updated_by) values (s2, '会社Z', a); st := 'ok';
+  begin insert into public.progress_records (seeker_id, company, status, updated_by) values (s2, '会社Z', 'awaiting_result', a); st := 'ok';
   exception when others then st := sqlstate; end;
   res := res || format('%s 09 A inserts record for S2 -> 42501 (%s)', case when st = '42501' then 'PASS' else 'FAIL' end, st);
-  begin insert into public.progress_records (seeker_id, company, updated_by) values (s, '会社Z', b); st := 'ok';
+  begin insert into public.progress_records (seeker_id, company, status, updated_by) values (s, '会社Z', 'awaiting_result', b); st := 'ok';
   exception when others then st := sqlstate; end;
   res := res || format('%s 09b A inserts with updated_by = B -> 42501 (%s)', case when st = '42501' then 'PASS' else 'FAIL' end, st);
   reset role;
@@ -172,7 +180,7 @@ begin
   set local role authenticated;
   select count(*) into n from public.progress_records where id = rec_a;
   res := res || format('%s 10 B selects A''s progress record -> visible (rows=%s)', case when n = 1 then 'PASS' else 'FAIL' end, n);
-  insert into public.progress_records (seeker_id, company, updated_by) values (s, '会社Y', b);
+  insert into public.progress_records (seeker_id, company, status, updated_by) values (s, '会社Y', 'awaiting_result', b);
   update public.progress_records set stage = '書類選考', updated_by = b where id = rec_a;
   get diagnostics n = row_count;
   res := res || format('%s 11 B updates A''s record -> 1 row (rows=%s)', case when n = 1 then 'PASS' else 'FAIL' end, n);
@@ -191,7 +199,7 @@ begin
   set local role authenticated;
   select count(*) into n from public.progress_records where seeker_id = s;
   res := res || format('%s 13 S selects records -> A''s and B''s (rows=%s)', case when n = 2 then 'PASS' else 'FAIL' end, n);
-  begin insert into public.progress_records (seeker_id, company, updated_by) values (s, '会社S', s); st := 'ok';
+  begin insert into public.progress_records (seeker_id, company, status, updated_by) values (s, '会社S', 'awaiting_result', s); st := 'ok';
   exception when others then st := sqlstate; end;
   update public.progress_records set memo = 'x', updated_by = s where seeker_id = s;
   get diagnostics n = row_count;
@@ -205,7 +213,7 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', c, 'role', 'authenticated')::text, true);
   set local role authenticated;
   select count(*) into n from public.progress_records;
-  begin insert into public.progress_records (seeker_id, company, updated_by) values (s, '会社C', c); st := 'ok';
+  begin insert into public.progress_records (seeker_id, company, status, updated_by) values (s, '会社C', 'awaiting_result', c); st := 'ok';
   exception when others then st := sqlstate; end;
   res := res || format('%s 15 C selects -> 0 (%s), inserts -> 42501 (%s)', case when n = 0 and st = '42501' then 'PASS' else 'FAIL' end, n, st);
   reset role;
@@ -367,7 +375,7 @@ begin
    where table_schema = 'public' and table_name = 'progress_records'
      and has_column_privilege('authenticated', 'public.progress_records', column_name, 'UPDATE');
   res := res || format('%s 31c column UPDATE: agents(%s) progress_records(%s)',
-    case when txt = 'display_name' and msg = 'company,memo,next_date,role,stage,updated_by' then 'PASS' else 'FAIL' end, txt, msg);
+    case when txt = 'display_name' and msg = 'company,memo,next_at,role,stage,status,updated_by' then 'PASS' else 'FAIL' end, txt, msg);
   res := res || format('%s 31d EXECUTE: busy blocks anon=%s auth=%s; auto-link anon=%s auth=%s; pilot schema usage auth=%s',
     case when not has_function_privilege('anon', 'public.seeker_busy_blocks(uuid)', 'EXECUTE')
           and has_function_privilege('authenticated', 'public.seeker_busy_blocks(uuid)', 'EXECUTE')
@@ -629,6 +637,122 @@ begin
       or has_function_privilege('anon', 'public.holds_notify_after_release()', 'EXECUTE')
       or has_function_privilege('authenticated', 'public.holds_notify_after_release()', 'EXECUTE'),
     n, n2);
+
+  -- 35 progress status (pilot). ts = day 14:00 JST.
+  ts := (day + time '14:00') at time zone 'Asia/Tokyo';
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  -- 35a scheduled with a datetime: stored and read back unchanged
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社P', '二次面接', 'scheduled', ts, a) returning id into rec_p;
+    st := 'ok';
+  exception when others then st := sqlstate; end;
+  select count(*) into n from public.progress_records
+   where id = rec_p and status = 'scheduled' and next_at = ts
+     and to_char(next_at at time zone 'Asia/Tokyo', 'HH24:MI') = '14:00';
+  res := res || format('%s 35a A inserts 二次面接 / scheduled / day 14:00 JST -> ok (%s), reads back unchanged (%s)',
+    case when st = 'ok' and n = 1 then 'PASS' else 'FAIL' end, st, n);
+  -- 35b scheduled without next_at
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社Q', '二次面接', 'scheduled', null, a);
+    st := 'ok'; msg := '';
+  exception when others then st := sqlstate; msg := sqlerrm; end;
+  res := res || format('%s 35b A inserts scheduled without next_at -> 23514 consistent (%s: %s)',
+    case when st = '23514' and msg like '%progress_records_status_consistent%' then 'PASS' else 'FAIL' end, st, msg);
+  -- 35c next_at with a non-scheduled status
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社Q', '一次面接', 'unscheduled', ts, a);
+    st := 'ok'; msg := '';
+  exception when others then st := sqlstate; msg := sqlerrm; end;
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社Q', '一次面接', 'awaiting_result', ts, a);
+    st2 := 'ok'; msg2 := '';
+  exception when others then st2 := sqlstate; msg2 := sqlerrm; end;
+  res := res || format('%s 35c A inserts unscheduled + next_at %s, awaiting_result + next_at %s (both 23514 consistent)',
+    case when st = '23514' and msg like '%progress_records_status_consistent%'
+          and st2 = '23514' and msg2 like '%progress_records_status_consistent%' then 'PASS' else 'FAIL' end, st, st2);
+  -- 35d non-terminal stage without a status
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社Q', '一次面接', null, null, a);
+    st := 'ok'; msg := '';
+  exception when others then st := sqlstate; msg := sqlerrm; end;
+  res := res || format('%s 35d A inserts 一次面接 with status null -> 23514 consistent (%s)',
+    case when st = '23514' and msg like '%progress_records_status_consistent%' then 'PASS' else 'FAIL' end, st);
+  -- 35e unknown status code
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社Q', '応募済み', 'done', null, a);
+    st := 'ok'; msg := '';
+  exception when others then st := sqlstate; msg := sqlerrm; end;
+  res := res || format('%s 35e A inserts status = done -> 23514 status_check (%s: %s)',
+    case when st = '23514' and msg like '%progress_records_status_check%' then 'PASS' else 'FAIL' end, st, msg);
+  -- 35f terminal stage: status and next_at must both be null
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社R', '内定', 'awaiting_result', null, a);
+    st := 'ok';
+  exception when others then st := sqlstate; end;
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社R', '内定', null, ts, a);
+    st2 := 'ok';
+  exception when others then st2 := sqlstate; end;
+  begin
+    insert into public.progress_records (seeker_id, company, stage, status, next_at, updated_by)
+      values (s, '会社R', '内定', null, null, a);
+    st3 := 'ok';
+  exception when others then st3 := sqlstate; end;
+  res := res || format('%s 35f A inserts 内定 with status %s, with next_at %s (23514, 23514), both null %s (ok)',
+    case when st = '23514' and st2 = '23514' and st3 = 'ok' then 'PASS' else 'FAIL' end, st, st2, st3);
+  -- 35g updates: terminal keeping the status fails; terminal with nulls ok
+  begin
+    update public.progress_records set stage = '内定', updated_by = a where id = rec_p;
+    st := 'ok';
+  exception when others then st := sqlstate; end;
+  update public.progress_records set stage = '内定', status = null, next_at = null, updated_by = a where id = rec_p;
+  get diagnostics n = row_count;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  update public.progress_records set status = 'scheduled', next_at = ts, updated_by = b where id = rec_a;
+  get diagnostics n2 = row_count;
+  reset role;
+  res := res || format('%s 35g A sets 内定 keeping status %s (23514); 内定 + nulls %s (1 row); B sets scheduled on rec_a %s (1 row)',
+    case when st = '23514' and n = 1 and n2 = 1 then 'PASS' else 'FAIL' end, st, n, n2);
+  -- 35h visibility follows progress_records: B and S read, C not, S cannot write
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n from public.progress_records where id = rec_a and status = 'scheduled' and next_at = ts;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n2 from public.progress_records where id = rec_a and status = 'scheduled' and next_at = ts;
+  update public.progress_records set status = 'unscheduled', next_at = null, updated_by = s where id = rec_a;
+  get diagnostics n4 = row_count;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', c, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n3 from public.progress_records where id = rec_a;
+  reset role;
+  res := res || format('%s 35h status/next_at of rec_a: B %s, S %s (1/1); C %s (0); S updates status %s rows (0)',
+    case when n = 1 and n2 = 1 and n3 = 0 and n4 = 0 then 'PASS' else 'FAIL' end, n, n2, n3, n4);
+  -- 35i catalog
+  select count(*) into n from information_schema.columns
+   where table_schema = 'public' and table_name = 'progress_records' and column_name = 'next_date';
+  select string_agg(column_name || ':' || data_type, ',' order by column_name) into txt
+    from information_schema.columns
+   where table_schema = 'public' and table_name = 'progress_records' and column_name in ('status', 'next_at');
+  select count(*) into n2 from pg_constraint
+   where conrelid = 'public.progress_records'::regclass and contype = 'c'
+     and conname in ('progress_records_status_check', 'progress_records_status_consistent');
+  select count(*) into n3 from pg_policies where schemaname = 'public';
+  res := res || format('%s 35i next_date columns %s (0); %s; status constraints %s (2); policies %s (15)',
+    case when n = 0 and txt = 'next_at:timestamp with time zone,status:text' and n2 = 2 and n3 = 15 then 'PASS' else 'FAIL' end, n, txt, n2, n3);
 
   select count(*) into n from unnest(res) x where x like 'FAIL%';
   raise exception 'RLS matrix (rolled back): % passed, % failed%', cardinality(res) - n, n,
