@@ -60,7 +60,7 @@ function buildMail(h: Claimed): { subject: string; text: string } {
     `メモ：${memo}`,
     "",
     "期限を過ぎると仮押さえは自動的に失効します。",
-    "解除する場合はアプリの「空き時間」タブから操作してください。",
+    "確定・お断りはアプリの「空き時間」タブから操作できます。",
     "",
     "※このメールは job-agent-coordinator（パイロット）から自動送信しています。",
     "",

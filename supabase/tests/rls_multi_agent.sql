@@ -12,6 +12,12 @@
 -- pg_net only sends queued requests after COMMIT, so the rolled-back run
 -- sends no HTTP request and no email.
 --
+-- Checks 34a-34n need the "Hold responses (pilot)" section applied too
+-- (33a then expects 4 triggers on holds). The responses in 34a/34f/34j fire
+-- the AFTER UPDATE notify trigger and the seeker's release in 34j the AFTER
+-- DELETE one; as above, pg_net sends only after COMMIT, so nothing is sent.
+-- Expected total: 57 checks.
+--
 -- Personas use PostgREST's method: set role authenticated (or anon) plus
 -- request.jwt.claims, so auth.uid() returns the persona's id.
 --   S  seeker with display_name and availability_url (pilot.settings points here)
@@ -52,6 +58,15 @@ declare
   hold_a uuid;
   hold_b uuid;
   n3  int;
+  n4  int;
+  day2 date := current_date + 31;
+  r_a uuid;  -- A 10:00-11:00 (confirmed in 34a)
+  r_b uuid;  -- B 11:00-12:00 (declined with a reason in 34f)
+  r_c uuid;  -- A 13:00-14:00 (expired in 34e)
+  r_d uuid;  -- A 15:00-16:00 (declined without a reason in 34f)
+  r_e uuid;  -- B 16:00-17:00 (confirmed, then deleted by admin in 34j)
+  st2 text;
+  msg2 text;
 begin
   -- ---------------------------------------------------------- fixtures
   insert into auth.users (id, email, aud, role) values
@@ -376,7 +391,9 @@ begin
    where tgrelid = 'public.holds'::regclass and not tgisinternal;
   select count(*) into n2 from pg_trigger
    where tgname = 'holds_notify_after_insert' and tgrelid = 'public.holds'::regclass;
-  res := res || format('%s 33a triggers on holds = 2 (%s); notify trigger present (%s)', case when n = 2 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
+  select count(*) into n3 from pg_trigger
+   where tgname in ('holds_notify_after_respond', 'holds_notify_after_release') and tgrelid = 'public.holds'::regclass;
+  res := res || format('%s 33a triggers on holds = 4 (%s); notify trigger present (%s); respond + release triggers present (%s)', case when n = 4 and n2 = 1 and n3 = 2 then 'PASS' else 'FAIL' end, n, n2, n3);
   res := res || format('%s 33b EXECUTE: claim anon=%s auth=%s service_role=%s; notify trigger fn anon=%s auth=%s',
     case when not has_function_privilege('anon', 'public.claim_hold_notification(uuid)', 'EXECUTE')
           and not has_function_privilege('authenticated', 'public.claim_hold_notification(uuid)', 'EXECUTE')
@@ -395,6 +412,223 @@ begin
    where has_table_privilege(r, 'pilot.hold_notifications', p);
   select count(*) into n2 from pilot.settings where notify_holds;
   res := res || format('%s 33c anon/authenticated privileges on pilot.hold_notifications -> none (%s); notify_holds on (%s)', case when n = 0 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
+
+  -- 34 hold responses (pilot). Fresh fixtures on day2.
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+    values (s, a, day2, '10:00', '11:00', '会社A') returning id into r_a;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+    values (s, a, day2, '13:00', '14:00', '会社A') returning id into r_c;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+    values (s, a, day2, '15:00', '16:00', '会社A') returning id into r_d;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+    values (s, b, day2, '11:00', '12:00', '会社B') returning id into r_b;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+    values (s, b, day2, '16:00', '17:00', '会社B') returning id into r_e;
+  reset role;
+
+  -- 34a S confirms r_a
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_a, 'confirmed', 'ignored'); st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  select count(*) into n from public.holds
+   where id = r_a and status = 'confirmed' and responded_at is not null and decline_reason is null;
+  res := res || format('%s 34a S confirms r_a -> ok (%s), confirmed / responded_at set / reason null (%s)', case when st = 'ok' and n = 1 then 'PASS' else 'FAIL' end, st, n);
+
+  -- 34b exactly once
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_a, 'confirmed'); st := 'ok';
+  exception when others then st := sqlstate; end;
+  begin perform public.respond_to_hold(r_a, 'declined', 'x'); msg := 'ok';
+  exception when others then msg := sqlstate; end;
+  reset role;
+  res := res || format('%s 34b S responds to r_a again: confirm %s, decline %s (both P0002)', case when st = 'P0002' and msg = 'P0002' then 'PASS' else 'FAIL' end, st, msg);
+
+  -- 34c owning agent cannot respond; 34d other agent gets the same error
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_c, 'confirmed'); st := 'ok'; msg := '';
+  exception when others then st := sqlstate; msg := sqlerrm; end;
+  reset role;
+  res := res || format('%s 34c A (owner) responds to r_c -> P0002 (%s)', case when st = 'P0002' then 'PASS' else 'FAIL' end, st);
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_c, 'declined', 'x'); st2 := 'ok'; msg2 := '';
+  exception when others then st2 := sqlstate; msg2 := sqlerrm; end;
+  reset role;
+  res := res || format('%s 34d B responds to A''s r_c -> P0002, same text as 34c (%s: %s)', case when st2 = 'P0002' and msg2 = msg then 'PASS' else 'FAIL' end, st2, msg2);
+
+  -- 34e expired hold cannot be answered
+  update public.holds set expires_at = now() - interval '1 minute' where id = r_c;
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_c, 'confirmed'); st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  select count(*) into n from public.holds where id = r_c and status = 'held';
+  res := res || format('%s 34e S confirms expired r_c -> P0002 (%s), still held (%s)', case when st = 'P0002' and n = 1 then 'PASS' else 'FAIL' end, st, n);
+
+  -- 34f decline input rules: invalid decision 22023; 201 chars 22001;
+  -- 'a<LF>b' stored as 'a b'; empty reason allowed (stored null)
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin perform public.respond_to_hold(r_b, 'maybe'); st := 'ok';
+  exception when others then st := sqlstate; end;
+  begin perform public.respond_to_hold(r_b, 'declined', repeat('あ', 201)); msg := 'ok';
+  exception when others then msg := sqlstate; end;
+  begin perform public.respond_to_hold(r_b, 'declined', E'  a\nb  '); txt := 'ok';
+  exception when others then txt := sqlstate; end;
+  begin perform public.respond_to_hold(r_d, 'declined', '   '); st2 := 'ok';
+  exception when others then st2 := sqlstate; end;
+  reset role;
+  select count(*) into n from public.holds where id = r_b and status = 'declined' and decline_reason = 'a b';
+  select count(*) into n2 from public.holds where id = r_d and status = 'declined' and decline_reason is null;
+  res := res || format('%s 34f decision maybe %s (22023); 201 chars %s (22001); a\nb %s stored ''a b'' (%s); blank reason %s stored null (%s)',
+    case when st = '22023' and msg = '22001' and txt = 'ok' and n = 1 and st2 = 'ok' and n2 = 1 then 'PASS' else 'FAIL' end, st, msg, txt, n, st2, n2);
+
+  -- 34g a confirmed hold keeps blocking after its expires_at
+  update public.holds set expires_at = now() - interval '1 minute' where id = r_a;
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n from public.seeker_busy_blocks(s) bb
+   where bb.date = day2 and bb.start_time = '10:00' and bb.end_time = '11:00';
+  begin
+    insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+      values (s, b, day2, '10:30', '11:30', '会社B');
+    st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  res := res || format('%s 34g confirmed r_a past expires_at: B busy block (%s), B overlapping insert %s (23P01)', case when n = 1 and st = '23P01' then 'PASS' else 'FAIL' end, n, st);
+
+  -- 34h a declined hold frees the slot at once
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n from public.seeker_busy_blocks(s) bb
+   where bb.date = day2 and bb.start_time = '11:00';
+  begin
+    insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
+      values (s, a, day2, '11:00', '12:00', '会社A');
+    st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  res := res || format('%s 34h declined r_b: not in A''s busy blocks (%s); A inserts 11:00-12:00 %s (ok)', case when n = 0 and st = 'ok' then 'PASS' else 'FAIL' end, n, st);
+
+  -- 34i decline reason visible to the owning agent only
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n from public.holds where id = r_b;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n2 from public.holds where id = r_b and decline_reason = 'a b';
+  reset role;
+  res := res || format('%s 34i A selects B''s declined r_b -> 0 (%s); B sees own reason (%s)', case when n = 0 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
+
+  -- 34j deletes by status, and the release snapshot: A on own confirmed 0;
+  -- S on declined 0; B on own declined 1; S on confirmed 1 (+1 snapshot
+  -- for agent A); admin delete of a confirmed hold -> no snapshot
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  delete from public.holds where id = r_a;
+  get diagnostics n = row_count;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  delete from public.holds where id = r_b;
+  get diagnostics n2 = row_count;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  delete from public.holds where id = r_b;
+  get diagnostics n3 = row_count;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  delete from public.holds where id = r_a;
+  get diagnostics n4 = row_count;
+  perform public.respond_to_hold(r_e, 'confirmed');
+  reset role;
+  perform set_config('request.jwt.claims', '', true);
+  delete from public.holds where id = r_e;
+  select count(*) into st2 from pilot.hold_release_notifications
+   where hold_id = r_a and agent_id = a and seeker_id = s and company = '会社A'
+     and date = day2 and start_time = '10:00' and confirmed_at is not null and claimed_at is null;
+  select count(*) into msg2 from pilot.hold_release_notifications where hold_id in (r_b, r_e);
+  res := res || format('%s 34j deletes: A own confirmed %s, S declined %s, B own declined %s, S confirmed %s (expect 0/0/1/1); release snapshot %s (1); none for declined/admin %s (0)',
+    case when n = 0 and n2 = 0 and n3 = 1 and n4 = 1 and st2 = '1' and msg2 = '0' then 'PASS' else 'FAIL' end, n, n2, n3, n4, st2, msg2);
+
+  -- 34k no direct UPDATE on holds
+  perform set_config('request.jwt.claims', json_build_object('sub', s, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin update public.holds set status = 'confirmed' where id = r_d; st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  begin update public.holds set status = 'confirmed' where id = r_d; msg := 'ok';
+  exception when others then msg := sqlstate; end;
+  reset role;
+  res := res || format('%s 34k direct UPDATE status: S %s, A %s (both 42501)', case when st = '42501' and msg = '42501' then 'PASS' else 'FAIL' end, st, msg);
+
+  -- 34l inserts always start as held
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company, status, responded_at, decline_reason)
+    values (s, a, day2, '18:00', '19:00', '会社A', 'confirmed', now(), null) returning id into hold_a;
+  reset role;
+  select count(*) into n from public.holds where id = hold_a and status = 'held' and responded_at is null;
+  res := res || format('%s 34l A inserts status=confirmed -> stored held, responded_at null (%s)', case when n = 1 then 'PASS' else 'FAIL' end, n);
+
+  -- 34m anon cannot call respond_to_hold
+  perform set_config('request.jwt.claims', '', true);
+  set local role anon;
+  begin perform public.respond_to_hold(hold_a, 'confirmed'); st := 'ok';
+  exception when others then st := sqlstate; end;
+  reset role;
+  res := res || format('%s 34m anon respond_to_hold -> 42501 (%s)', case when st = '42501' then 'PASS' else 'FAIL' end, st);
+
+  -- 34n catalog
+  select count(*) into n
+    from unnest(array['anon','authenticated']) r,
+         unnest(array['pilot.hold_response_notifications','pilot.hold_release_notifications']) t,
+         unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+   where has_table_privilege(r, t, p);
+  select count(*) into n2 from pilot.settings where notify_hold_responses;
+  res := res || format('%s 34n EXECUTE respond auth=%s anon=%s; claim response svc=%s auth=%s anon=%s; claim release svc=%s auth=%s anon=%s; trigger fns anon/auth=%s; pilot table privileges %s (0); notify_hold_responses on (%s)',
+    case when has_function_privilege('authenticated', 'public.respond_to_hold(uuid,text,text)', 'EXECUTE')
+          and not has_function_privilege('anon', 'public.respond_to_hold(uuid,text,text)', 'EXECUTE')
+          and has_function_privilege('service_role', 'public.claim_hold_response_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('authenticated', 'public.claim_hold_response_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('anon', 'public.claim_hold_response_notification(uuid)', 'EXECUTE')
+          and has_function_privilege('service_role', 'public.claim_hold_release_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('authenticated', 'public.claim_hold_release_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('anon', 'public.claim_hold_release_notification(uuid)', 'EXECUTE')
+          and not (has_function_privilege('anon', 'public.holds_notify_after_respond()', 'EXECUTE')
+                or has_function_privilege('authenticated', 'public.holds_notify_after_respond()', 'EXECUTE')
+                or has_function_privilege('anon', 'public.holds_notify_after_release()', 'EXECUTE')
+                or has_function_privilege('authenticated', 'public.holds_notify_after_release()', 'EXECUTE'))
+          and n = 0 and n2 = 1
+         then 'PASS' else 'FAIL' end,
+    has_function_privilege('authenticated', 'public.respond_to_hold(uuid,text,text)', 'EXECUTE'),
+    has_function_privilege('anon', 'public.respond_to_hold(uuid,text,text)', 'EXECUTE'),
+    has_function_privilege('service_role', 'public.claim_hold_response_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('authenticated', 'public.claim_hold_response_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('anon', 'public.claim_hold_response_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('service_role', 'public.claim_hold_release_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('authenticated', 'public.claim_hold_release_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('anon', 'public.claim_hold_release_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('anon', 'public.holds_notify_after_respond()', 'EXECUTE')
+      or has_function_privilege('authenticated', 'public.holds_notify_after_respond()', 'EXECUTE')
+      or has_function_privilege('anon', 'public.holds_notify_after_release()', 'EXECUTE')
+      or has_function_privilege('authenticated', 'public.holds_notify_after_release()', 'EXECUTE'),
+    n, n2);
 
   select count(*) into n from unnest(res) x where x like 'FAIL%';
   raise exception 'RLS matrix (rolled back): % passed, % failed%', cardinality(res) - n, n,
