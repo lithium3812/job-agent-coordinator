@@ -7,6 +7,11 @@
 -- the results ("N passed, M failed" plus one line per check). Compare the
 -- table and auth.users counts before and after the run.
 --
+-- Checks 33a-33c need the "Hold notification (pilot)" section applied too.
+-- The holds inserted by checks 17 and 25 fire its AFTER INSERT trigger, but
+-- pg_net only sends queued requests after COMMIT, so the rolled-back run
+-- sends no HTTP request and no email.
+--
 -- Personas use PostgREST's method: set role authenticated (or anon) plus
 -- request.jwt.claims, so auth.uid() returns the persona's id.
 --   S  seeker with display_name and availability_url (pilot.settings points here)
@@ -365,6 +370,31 @@ begin
   select count(*) into n from pg_policies where schemaname = 'public';
   select count(*) into n2 from pg_trigger where tgname = 'agents_pilot_auto_link' and tgrelid = 'public.agents'::regclass;
   res := res || format('%s 32 policies = 15 (%s); auto-link trigger present (%s)', case when n = 15 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
+
+  -- 33 hold notification (pilot): no API access to the notify path
+  select count(*) into n from pg_trigger
+   where tgrelid = 'public.holds'::regclass and not tgisinternal;
+  select count(*) into n2 from pg_trigger
+   where tgname = 'holds_notify_after_insert' and tgrelid = 'public.holds'::regclass;
+  res := res || format('%s 33a triggers on holds = 2 (%s); notify trigger present (%s)', case when n = 2 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
+  res := res || format('%s 33b EXECUTE: claim anon=%s auth=%s service_role=%s; notify trigger fn anon=%s auth=%s',
+    case when not has_function_privilege('anon', 'public.claim_hold_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('authenticated', 'public.claim_hold_notification(uuid)', 'EXECUTE')
+          and has_function_privilege('service_role', 'public.claim_hold_notification(uuid)', 'EXECUTE')
+          and not has_function_privilege('anon', 'public.holds_notify_after_insert()', 'EXECUTE')
+          and not has_function_privilege('authenticated', 'public.holds_notify_after_insert()', 'EXECUTE')
+         then 'PASS' else 'FAIL' end,
+    has_function_privilege('anon', 'public.claim_hold_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('authenticated', 'public.claim_hold_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('service_role', 'public.claim_hold_notification(uuid)', 'EXECUTE'),
+    has_function_privilege('anon', 'public.holds_notify_after_insert()', 'EXECUTE'),
+    has_function_privilege('authenticated', 'public.holds_notify_after_insert()', 'EXECUTE'));
+  select count(*) into n
+    from unnest(array['anon','authenticated']) r,
+         unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+   where has_table_privilege(r, 'pilot.hold_notifications', p);
+  select count(*) into n2 from pilot.settings where notify_holds;
+  res := res || format('%s 33c anon/authenticated privileges on pilot.hold_notifications -> none (%s); notify_holds on (%s)', case when n = 0 and n2 = 1 then 'PASS' else 'FAIL' end, n, n2);
 
   select count(*) into n from unnest(res) x where x like 'FAIL%';
   raise exception 'RLS matrix (rolled back): % passed, % failed%', cardinality(res) - n, n,

@@ -34,6 +34,10 @@
 -- before/after (users 2, seekers 1, agents 1, links 1, records 1, holds 0,
 -- settings 1), so the pilot fix round is fully verified.
 --
+-- 2026-12-10: the "Hold notification (pilot)" section at the end of this
+-- file was APPLIED (catalog-verified; see that section). End-to-end mail
+-- test pending.
+--
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
 -- and authenticated. Every new table must revoke explicitly, as holds and
@@ -484,3 +488,112 @@ insert into public.seeker_agents (seeker_id, agent_id)
 select s.seeker_id, a.id from pilot.settings s cross join public.agents a
 where s.auto_link_agents
 on conflict do nothing;
+
+-- ===========================================================================
+-- Hold notification (pilot) — added 2026-12-10
+-- ===========================================================================
+-- Status: APPLIED 2026-12-10 via MCP apply_migration (migration
+-- 20261210091019 hold_notification_pilot; the only entry in the migration
+-- history, earlier applies bypassed it). Verified from the catalog: pg_net
+-- 0.20.4 installed (objects in schema net), triggers on holds =
+-- holds_before_insert + holds_notify_after_insert, notify_holds = true,
+-- claim_hold_notification EXECUTE only for service_role (not anon /
+-- authenticated), holds_notify_after_insert not executable by anon /
+-- authenticated, no anon / authenticated privileges on
+-- pilot.hold_notifications, policies still 15. End-to-end mail test
+-- (needs the GMAIL_* secrets) NOT yet run.
+--
+-- What it does: when a hold is inserted, the seeker gets an email
+-- (【仮押さえ】subject; 【テスト】 prefix when agent_id = seeker_id).
+--   * AFTER INSERT trigger on holds -> net.http_post (pg_net). pg_net only
+--     enqueues; the HTTP request is sent by a background worker after
+--     COMMIT, so a rolled-back insert sends nothing and the insert never
+--     waits for the mail. The trigger body swallows every error (warning
+--     only) and returns null, so it cannot abort an insert.
+--   * The payload is the hold id only (no company / memo in pg_net's
+--     request and response tables, which keep rows for 6 hours).
+--   * Edge Function notify-hold-created (verify_jwt off; source in
+--     supabase/functions/notify-hold-created/) calls
+--     claim_hold_notification() with the service role and sends the mail
+--     via Gmail SMTP (port 465). Sender, recipient and app password are
+--     Edge Function secrets (GMAIL_USER, GMAIL_APP_PASSWORD), never in
+--     this repository.
+--   * The claim RPC is the gate for the public function URL: it returns
+--     data only for an existing hold created in the last 10 minutes, and
+--     only once per hold (pilot.hold_notifications). No retry on SMTP
+--     failure (pilot decision).
+--   * The mail goes only to the seeker. It names the agent, which the
+--     seeker already sees on hold chips; never notify other agents.
+--
+-- Kill switch: update pilot.settings set notify_holds = false;
+-- Product-phase removal: drop trigger holds_notify_after_insert on
+-- public.holds; drop function public.holds_notify_after_insert();
+-- drop function public.claim_hold_notification(uuid);
+-- drop table pilot.hold_notifications; (pg_net may stay installed)
+
+create extension if not exists pg_net;   -- creates schema net
+
+alter table pilot.settings
+  add column notify_holds boolean not null default true;
+
+-- Dedupe / audit log. pilot schema: not API-exposed, no grants.
+create table pilot.hold_notifications (
+  hold_id    uuid primary key references public.holds (id) on delete cascade,
+  claimed_at timestamptz not null default now()
+);
+revoke all on pilot.hold_notifications from public, anon, authenticated;
+
+-- AFTER INSERT: enqueue an async POST with the hold id only.
+create or replace function public.holds_notify_after_insert()
+returns trigger language plpgsql security definer
+set search_path = public, pilot, extensions
+as $$
+begin
+  begin
+    if exists (select 1 from pilot.settings where notify_holds) then
+      perform net.http_post(
+        url := 'https://efpzfgrzimgtnuubzepb.supabase.co/functions/v1/notify-hold-created',
+        body := jsonb_build_object('hold_id', new.id),
+        headers := '{"Content-Type":"application/json"}'::jsonb,
+        timeout_milliseconds := 15000
+      );
+    end if;
+  exception when others then
+    raise warning 'hold notification not queued: %', sqlerrm;
+  end;
+  return null;
+end;
+$$;
+revoke all on function public.holds_notify_after_insert() from public, anon, authenticated;
+
+create trigger holds_notify_after_insert
+  after insert on public.holds
+  for each row execute function public.holds_notify_after_insert();
+
+-- Called by the Edge Function with the service role only. Claims the
+-- notification once, only for a fresh hold, and returns display-ready text.
+create or replace function public.claim_hold_notification(p_hold_id uuid)
+returns table (company text, memo text, date_label text, time_label text,
+               expires_label text, agent_name text, self_test boolean)
+language plpgsql security definer set search_path = public, pilot
+as $$
+begin
+  insert into pilot.hold_notifications (hold_id)
+  select h.id from public.holds h
+  where h.id = p_hold_id and h.created_at > now() - interval '10 minutes'
+  on conflict do nothing;
+  if not found then return; end if;          -- unknown, stale, or already sent
+  return query
+  select h.company, h.memo,
+         to_char(h.date, 'YYYY/MM/DD') || '(' ||
+           (array['日','月','火','水','木','金','土'])[extract(dow from h.date)::int + 1] || ')',
+         to_char(h.start_time, 'HH24:MI') || '–' || to_char(h.end_time, 'HH24:MI'),
+         to_char(h.expires_at at time zone 'Asia/Tokyo', 'YYYY/MM/DD HH24:MI'),
+         coalesce(a.display_name, '名前未設定のエージェント'),
+         h.agent_id = h.seeker_id
+  from public.holds h left join public.agents a on a.id = h.agent_id
+  where h.id = p_hold_id;
+end;
+$$;
+revoke all on function public.claim_hold_notification(uuid) from public, anon, authenticated;
+grant execute on function public.claim_hold_notification(uuid) to service_role;
