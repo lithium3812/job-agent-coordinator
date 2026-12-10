@@ -43,6 +43,12 @@
 -- seeker releases a confirmed hold) was APPLIED (catalog checks pass, SQL
 -- matrix 57 passed / 0 failed, web v8 deployed; see that section).
 --
+-- 2026-12-10: the "Progress status (pilot)" section at the end of this file
+-- (progress_records.status + next_at; next_date dropped) was APPLIED via
+-- the dashboard SQL editor (V1-V7 pass, SQL matrix 66 passed / 0 failed,
+-- web v9 deployed; see that section). The progress_records definition and
+-- the grants block above still show next_date as originally applied.
+--
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
 -- and authenticated. Every new table must revoke explicitly, as holds and
@@ -990,7 +996,11 @@ revoke execute on function net.http_get(text, jsonb, jsonb, integer),
 -- ===========================================================================
 -- Progress status (pilot) — added 2026-12-10
 -- ===========================================================================
--- Status: NOT YET APPLIED.
+-- Status: APPLIED 2026-12-10 via the dashboard SQL editor (pasted by the
+-- user, so this apply is not in list_migrations). Verified: read-only
+-- checks V1-V7 all pass; supabase/tests/rls_multi_agent.sql run live in
+-- the SQL editor: 66 passed, 0 failed. web/ v9 (app.js v=9, styles.css
+-- v=4) deployed after the verification.
 --
 -- What changes:
 --   * progress_records gets status text (unscheduled = 日程調整中,
