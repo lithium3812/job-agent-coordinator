@@ -232,10 +232,13 @@
 
 ## 状況（2026-12-10：確定・お断り）
 
-- `supabase/schema.sql` 末尾に「Hold responses (pilot)」節を追加した。
-  **本番への適用はまだ**（MCP の apply_migration がクライアント側で
-  キャンセルされたため。同じ内容を `.cc-runs/respond-hold-apply.sql` に
-  用意した。ダッシュボードのSQLエディタで適用する）。内容：
+- `supabase/schema.sql` 末尾に「Hold responses (pilot)」節を追加し、
+  2026-12-10 に本番プロジェクトへ適用した（MCP の apply_migration が
+  クライアント側でキャンセルされたため、ダッシュボードのSQLエディタから）。
+  カタログで確認済み（11項目全て合格）：`holds` の新しい列、トリガー4件、
+  ポリシー15件、`respond_to_hold()` は authenticated のみ実行可、claim 関数
+  2件はサービスロールのみ、新しい `pilot` の表2件に anon・authenticated の
+  権限なし、`notify_hold_responses = true`。内容：
   - `holds` に `status`（held / confirmed / declined）・`responded_at`・
     `decline_reason`（任意・200字まで）を追加。既存の行は held になる。
   - 求職者の回答は RPC `respond_to_hold()` だけ（本人のみ・期限内・1回
@@ -255,17 +258,21 @@
   - 止めるとき：`update pilot.settings set notify_hold_responses = false;`
   - `net.http_post` / `net.http_get` の anon・authenticated からの
     EXECUTE 取り消しも含めたが、関数の所有者が `supabase_admin` で、
-    権限は PUBLIC 経由のため、効果がない見込み（適用後に確認する）。
+    権限は PUBLIC 経由のため、効果がない見込みだった。適用後に確認し、
+    想定どおり効果なし（anon・authenticated とも実行可のまま）。
 - Edge Function `notify-hold-response`（verify_jwt 無効）を 2026-12-10 に
-  デプロイ（v2）。マイグレーション適用前のため、ランダムなIDのPOSTは
-  500 `claim failed`（claim関数が未作成）、GET は 405、不正なIDは 400。
-  適用後は 200 `skipped` になるはず。
+  デプロイ（v2）。マイグレーション適用前は、ランダムなIDのPOSTは
+  500 `claim failed`（claim関数が未作成）、GET は 405、不正なIDは 400
+  だった。適用後は 200 `skipped` になるはず。
 - 画面（`web/`、`app.js?v=8` / `styles.css?v=3`）：確定する・お断りする
   （理由入力のシート）、確定チップ（緑）、お断り一覧（7日間）、
-  エージェントの一覧に「確定」「お断り」の件数。**マイグレーション適用前に
-  配信しないこと**（新しい列を読むため、仮押さえが表示されなくなる）。
+  エージェントの一覧に「確定」「お断り」の件数。マイグレーション適用・
+  検証の後、2026-12-10 に v8 を配信済み。
 - 検証用SQL `supabase/tests/rls_multi_agent.sql` に項目34a–34n を追加
-  （計57件。33aはトリガー4件に更新）。本番ではまだ実行していない。
+  （計57件。33aはトリガー4件に更新）。2026-12-10 に本番で実行し
+  57件全て合格（0件失敗）。
+- 未確認：確定・お断り・確定済みの解除の実際のメールでのエンドツーエンド
+  確認（次のライブテストで行う）。
 
 ## セットアップ
 

@@ -40,7 +40,8 @@
 --
 -- 2026-12-10: the "Hold responses (pilot)" section at the end of this file
 -- (seeker confirms / declines a hold, agent emailed; agent emailed when the
--- seeker releases a confirmed hold) — see that section for its status.
+-- seeker releases a confirmed hold) was APPLIED (catalog checks pass, SQL
+-- matrix 57 passed / 0 failed, web v8 deployed; see that section).
 --
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
@@ -607,12 +608,18 @@ grant execute on function public.claim_hold_notification(uuid) to service_role;
 -- ===========================================================================
 -- Hold responses (pilot) — added 2026-12-10
 -- ===========================================================================
--- Status: NOT APPLIED. (2026-12-10: MCP apply_migration "hold_response_pilot"
--- was cancelled by the client before running; the same text, from "-- R1
--- columns" to the end of this file, is to be applied via the dashboard SQL
--- editor.) Edge Function notify-hold-response is deployed (v2, verify_jwt
--- off); until this section is applied its claim RPCs do not exist and it
--- answers 500 "claim failed". Deploy web/ (app.js v=8) only after applying.
+-- Status: APPLIED 2026-12-10 via the dashboard SQL editor (MCP
+-- apply_migration "hold_response_pilot" had been cancelled by the client, so
+-- this apply is not in the migration history). Verified: catalog checks pass
+-- (11/11: new holds columns, 4 triggers on holds, 15 policies,
+-- respond_to_hold EXECUTE authenticated only, both claim RPCs service_role
+-- only, no anon / authenticated privileges on the two new pilot tables,
+-- notify_hold_responses = true); supabase/tests/rls_multi_agent.sql run live
+-- in the SQL editor: 57 passed, 0 failed; web/ v8 (app.js v=8) deployed.
+-- The net.http_* revoke (H below) was confirmed a no-op: anon /
+-- authenticated still have EXECUTE via PUBLIC. Edge Function
+-- notify-hold-response is deployed (v2, verify_jwt off). Live
+-- confirm / decline / release mail test still pending.
 --
 -- What it does:
 --   * holds.status: held | confirmed | declined (text + CHECK). New holds
