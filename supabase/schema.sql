@@ -618,8 +618,9 @@ grant execute on function public.claim_hold_notification(uuid) to service_role;
 -- in the SQL editor: 57 passed, 0 failed; web/ v8 (app.js v=8) deployed.
 -- The net.http_* revoke (H below) was confirmed a no-op: anon /
 -- authenticated still have EXECUTE via PUBLIC. Edge Function
--- notify-hold-response is deployed (v2, verify_jwt off). Live
--- confirm / decline / release mail test still pending.
+-- notify-hold-response is deployed (v2, verify_jwt off); after the apply it
+-- returns 200 {skipped:true} for random hold_id / release_id payloads. Live
+-- confirm / decline / release mail test passed on 2026-12-10.
 --
 -- What it does:
 --   * holds.status: held | confirmed | declined (text + CHECK). New holds
