@@ -43,6 +43,8 @@ type Claimed = {
 // it must equal the INTERNAL_NOTIFY_SECRET function secret. Both sides are
 // hashed first so the comparison takes the same time whatever the input
 // length or content.
+// Duplicated verbatim in notify-hold-response/index.ts (each function is
+// deployed standalone, no _shared/); keep the two copies in sync.
 async function secretMatches(given: string | null, expected: string): Promise<boolean> {
   const enc = new TextEncoder();
   const [a, b] = await Promise.all([

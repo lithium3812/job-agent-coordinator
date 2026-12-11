@@ -1125,6 +1125,15 @@ grant update (status, next_at) on public.progress_records to authenticated;
 --      that keeps the OLD (pre-Step-1) functions working while the steps
 --      are applied, and is rejected by the new functions.
 --      The secret value never appears in this repository.
+--      notify_headers() is volatile and, if Vault cannot be read, logs
+--      sqlstate / sqlerrm (never the value) before falling back. Gate
+--      before deploying the new functions (README step 2 -> 3):
+--      select pilot.notify_headers() ? 'x-notify-secret' as has_secret;
+--      must return true. The trigger functions of this section
+--      (set_updated_by and the three notify triggers) run with
+--      search_path = ''; every reference in them is schema-qualified
+--      (pg_catalog is always searched). holds_notify_after_release keeps
+--      relying on its trigger's WHEN (old.status = 'confirmed').
 --   S5 Kill switches inside the claim RPCs (defence in depth against a
 --      direct POST to the public function URL): claim_hold_notification
 --      returns nothing unless pilot.settings.notify_holds; the response and
@@ -1152,7 +1161,7 @@ grant update (status, next_at) on public.progress_records to authenticated;
 create or replace function public.progress_records_set_updated_by()
 returns trigger
 language plpgsql
-set search_path = public
+set search_path = ''          -- every reference below is schema-qualified
 as $$
 begin
   -- Every API caller has a JWT (anon has no grants), so this always wins
@@ -1190,7 +1199,7 @@ create policy "seeker deletes confirmed, owning agent deletes held"
 create or replace function pilot.notify_headers()
 returns jsonb
 language plpgsql
-stable
+volatile                      -- reads a mutable secret store and warns
 set search_path = ''
 as $$
 declare
@@ -1201,6 +1210,11 @@ begin
       from vault.decrypted_secrets ds
      where ds.name = 'internal_notify_secret';
   exception when others then
+    -- Logged (never the value) so that a Vault problem is visible in the
+    -- Postgres logs instead of silently sending requests without the
+    -- header; README step 2 -> 3 gate checks has_secret before the
+    -- fail-closed functions are deployed.
+    raise warning 'failed to read internal_notify_secret from vault (%): %', sqlstate, sqlerrm;
     v_secret := null;
   end;
   if v_secret is null or v_secret = '' then
@@ -1214,7 +1228,7 @@ revoke all on function pilot.notify_headers() from public, anon, authenticated;
 
 create or replace function public.holds_notify_after_insert()
 returns trigger language plpgsql security definer
-set search_path = public, pilot, extensions
+set search_path = ''          -- every reference below is schema-qualified
 as $$
 begin
   begin
@@ -1236,7 +1250,7 @@ revoke all on function public.holds_notify_after_insert() from public, anon, aut
 
 create or replace function public.holds_notify_after_respond()
 returns trigger language plpgsql security definer
-set search_path = public, pilot, extensions
+set search_path = ''          -- every reference below is schema-qualified
 as $$
 begin
   begin
@@ -1258,11 +1272,15 @@ revoke all on function public.holds_notify_after_respond() from public, anon, au
 
 create or replace function public.holds_notify_after_release()
 returns trigger language plpgsql security definer
-set search_path = public, pilot, extensions
+set search_path = ''          -- every reference below is schema-qualified
 as $$
 declare
   v_id uuid;
 begin
+  -- Fires only for confirmed holds: the trigger holds_notify_after_release
+  -- has WHEN (old.status = 'confirmed') (section "Hold responses (pilot)";
+  -- check C17 / matrix 36c verify it). A dual-role user deleting their own
+  -- held hold therefore queues nothing.
   if coalesce(auth.uid() = old.seeker_id, false) then
     begin
       if exists (select 1 from pilot.settings where notify_hold_responses) then

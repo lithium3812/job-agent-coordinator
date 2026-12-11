@@ -28,6 +28,13 @@
 -- The record fixtures no longer name updated_by (the trigger sets it).
 -- 36d/36e flip pilot.settings inside the rolled-back block; the switches
 -- are back to their previous values after the run.
+-- pilot.settings precondition: none on the live switch values. The
+-- fixtures delete pilot.settings and insert a fresh row for S (check 03
+-- does the same again), so notify_holds / notify_hold_responses take their
+-- column defaults (true). 33c, 34n and the "on" halves of 36d/36e assume
+-- those defaults; if the defaults are ever changed to false, insert the
+-- fixture row with both switches set to true explicitly. The live row
+-- (including switches turned off on purpose) is restored by the rollback.
 -- Expected total: 71 checks.
 --
 -- Personas use PostgREST's method: set role authenticated (or anon) plus
@@ -84,6 +91,9 @@ declare
   st3 text;
   r_k uuid;    -- A 18:00-19:00 on day2 (kill switch, 36d)
   rel_a uuid;  -- r_a's release snapshot (34j; kill switch, 36e)
+  rows_on  int;  -- 36e response claim with the switch on
+  rows_on2 int;  -- 36e release claim with the switch on
+  n5  int;
 begin
   -- ---------------------------------------------------------- fixtures
   insert into auth.users (id, email, aud, role) values
@@ -816,13 +826,18 @@ begin
      and policyname = 'seeker deletes confirmed, owning agent deletes held';
   select count(*) into n3 from pg_policies
    where schemaname = 'public' and tablename = 'holds' and cmd = 'DELETE';
-  res := res || format('%s 36c column SELECT (%s); column INSERT (%s); set_updated_by trigger %s (1); holds DELETE policy new %s / total %s (1/1); notify_headers EXECUTE anon=%s auth=%s',
+  -- the release trigger fires only for confirmed holds (a dual-role user
+  -- deleting their own held hold must not queue a release mail)
+  select count(*) into n4 from pg_trigger
+   where tgname = 'holds_notify_after_release' and tgrelid = 'public.holds'::regclass
+     and pg_get_triggerdef(oid) like '%WHEN ((old.status = ''confirmed''::text))%';
+  res := res || format('%s 36c column SELECT (%s); column INSERT (%s); set_updated_by trigger %s (1); holds DELETE policy new %s / total %s (1/1); release trigger WHEN confirmed %s (1); notify_headers EXECUTE anon=%s auth=%s',
     case when txt = 'company,created_at,id,memo,next_at,role,seeker_id,stage,status,updated_at'
           and msg = 'company,memo,next_at,role,seeker_id,stage,status'
-          and n = 1 and n2 = 1 and n3 = 1
+          and n = 1 and n2 = 1 and n3 = 1 and n4 = 1
           and not has_function_privilege('anon', 'pilot.notify_headers()', 'EXECUTE')
           and not has_function_privilege('authenticated', 'pilot.notify_headers()', 'EXECUTE')
-         then 'PASS' else 'FAIL' end, txt, msg, n, n2, n3,
+         then 'PASS' else 'FAIL' end, txt, msg, n, n2, n3, n4,
     has_function_privilege('anon', 'pilot.notify_headers()', 'EXECUTE'),
     has_function_privilege('authenticated', 'pilot.notify_headers()', 'EXECUTE'));
 
@@ -843,7 +858,7 @@ begin
 
   -- 36e kill switch notify_hold_responses inside the response and release
   -- claims: r_b (declined in 34f) and r_a's release snapshot (34j) are not
-  -- claimed while off
+  -- claimed while off, and are claimed (1 row each) once it is back on
   select id into rel_a from pilot.hold_release_notifications where hold_id = r_a;
   update pilot.settings set notify_hold_responses = false;
   select count(*) into n from public.claim_hold_response_notification(r_b);
@@ -851,8 +866,14 @@ begin
   select count(*) into n3 from public.claim_hold_release_notification(rel_a);
   select count(*) into n4 from pilot.hold_release_notifications where id = rel_a and claimed_at is null;
   update pilot.settings set notify_hold_responses = true;
-  res := res || format('%s 36e notify_hold_responses off: response claim %s, recorded %s (0/0); release claim %s, still unclaimed %s (0/1)',
-    case when rel_a is not null and n = 0 and n2 = 0 and n3 = 0 and n4 = 1 then 'PASS' else 'FAIL' end, n, n2, n3, n4);
+  -- ... and both are claimed once the switch is back on (positive path)
+  select count(*) into rows_on from public.claim_hold_response_notification(r_b);
+  select count(*) into rows_on2 from public.claim_hold_release_notification(rel_a);
+  select count(*) into n5 from pilot.hold_release_notifications where id = rel_a and claimed_at is not null;
+  res := res || format('%s 36e notify_hold_responses off: response claim %s, recorded %s (0/0); release claim %s, still unclaimed %s (0/1); on: response claim %s, release claim %s, release claimed %s (1/1/1)',
+    case when rel_a is not null and n = 0 and n2 = 0 and n3 = 0 and n4 = 1
+          and rows_on = 1 and rows_on2 = 1 and n5 = 1 then 'PASS' else 'FAIL' end,
+    n, n2, n3, n4, rows_on, rows_on2, n5);
 
   select count(*) into n from unnest(res) x where x like 'FAIL%';
   raise exception 'RLS matrix (rolled back): % passed, % failed%', cardinality(res) - n, n,
