@@ -315,6 +315,47 @@
 - 検証用SQL `supabase/tests/rls_multi_agent.sql` に項目35a–35i を追加
   （計66件）。2026-12-10 に本番で実行し 66件全て合格（0件失敗）。
 
+## 状況（2026-12-11：セキュリティ修正）
+
+**未適用**（リポジトリのみ）。`supabase/schema.sql` 末尾の
+「Security fixes (Step 1)」節（パート S-A / S-B）。ポリシーは15件のまま。
+
+- `progress_records.updated_by` はサーバー側だけの列にした：
+  BEFORE INSERT/UPDATE トリガーが `auth.uid()` を入れる。authenticated は
+  表単位の SELECT を失い、`updated_by` 以外の列だけ SELECT できる
+  （どのエージェントがどの記録を書いたかを API から集計できない）。
+  S-B で INSERT も列単位になり、`updated_by` の UPDATE 権限も外れる。
+  画面（`app.js?v=10`）は `updated_by` を送らない。
+- `holds` の削除：求職者は確定のみ（解除）、所有エージェントは仮押さえ中
+  のみ（取消）。お断りは誰も API から削除できない（理由は7日間残る）。
+  求職者が仮押さえ中を削除して `respond_to_hold()` を迂回することも
+  できない。画面のボタンは元からこの組み合わせだけ。
+- 通知：トリガーは Vault のシークレット `internal_notify_secret` を
+  ヘッダー `x-notify-secret` で送る。2つの Edge Function は関数の
+  シークレット `INTERNAL_NOTIFY_SECRET` と定数時間で比較し、不一致・
+  欠落は 401、自身のシークレット未設定は 500（fail closed）。
+  claim 関数3つも `pilot.settings` のキルスイッチを確認する
+  （`notify_holds` / `notify_hold_responses`。オフなら何も確定しない）。
+  シークレットの値はリポジトリに置かない。
+- 適用順（各段階で通知と画面が動き続ける順序）：
+  1. 乱数のシークレットを生成し、同じ値を Vault（`internal_notify_secret`）
+     と Edge Functions → Secrets（`INTERNAL_NOTIFY_SECRET`）に登録。
+     旧関数はヘッダーも環境変数も見ないので影響なし。
+  2. パート S-A を適用。トリガーがヘッダーを送り始める（旧関数は無視）。
+     web v9 は `updated_by` を送り続けるが、S-A では INSERT は表単位・
+     `updated_by` の UPDATE も残るので保存できる（値はトリガーが上書き）。
+  3. 2つの Edge Function を再デプロイ（verify_jwt 無効のまま）。以後
+     ヘッダーなし・不一致は 401。
+  4. web v10 を配信し、ブラウザの再読み込みを待つ。
+  5. パート S-B を適用（v9 のままのブラウザは記録の保存が 42501 になる）。
+  6. 検証用SQL を実行（S-B 適用後に 71件）。
+- 検証用SQL `supabase/tests/rls_multi_agent.sql` に項目36a–36e を追加し、
+  09b・26・31a・31c・34j の期待値を更新（計71件）。S-A のみの段階では
+  09b・31a・31c・36b・36c が想定どおり不合格になる。
+- 残る点：pg_net は送信待ちのリクエスト（ヘッダー含む）を
+  `net.http_request_queue` に一時的に保持する。`net` スキーマを
+  Data API に公開しないこと。
+
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
