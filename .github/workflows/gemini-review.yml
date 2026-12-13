@@ -169,7 +169,7 @@ jobs:
           jq -n --rawfile sys "${t}/system.md" --rawfile ctx "${t}/context.md" '{
             systemInstruction: {parts: [{text: $sys}]},
             contents: [{role: "user", parts: [{text: $ctx}]}],
-            generationConfig: {temperature: 0.2, maxOutputTokens: 8192}
+            generationConfig: {temperature: 0.2, maxOutputTokens: 32768}
           }' > "${t}/request.json"
 
       - name: Run Gemini review
@@ -206,6 +206,11 @@ jobs:
           fi
           jq -r '[.candidates[0].content.parts[]? | select(.thought != true) | .text // empty] | join("")' \
             "${t}/response.json" > "${t}/review.md"
+          # 出力上限で途中で切れたときは、そのことをレビューの末尾に書く
+          finish=$(jq -r '.candidates[0].finishReason // "unknown"' "${t}/response.json")
+          if [ -s "${t}/review.md" ] && [ "${finish}" != "STOP" ]; then
+            printf '\n\n> 注意：レビューは途中で終わっています（finishReason: %s）。\n' "${finish}" >> "${t}/review.md"
+          fi
           if [ ! -s "${t}/review.md" ]; then
             jq -r '"応答が空でした（finishReason: \(.candidates[0].finishReason // "unknown")）"' \
               "${t}/response.json" > "${t}/error.txt"
