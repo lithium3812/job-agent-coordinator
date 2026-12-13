@@ -398,6 +398,26 @@
   `net.http_request_queue` に一時的に保持する。`net` スキーマを
   Data API に公開しないこと。
 
+## PR の自動レビュー（Gemini）
+
+`.github/workflows/gemini-review.yml` が、PR を開いた・更新した・再オープン
+したときに Gemini で差分をレビューし、結果を PR にコメントする。Muse と
+Claude は同じコメントを見て、妥当な指摘だけをブランチで直す。Gemini の承認
+だけではマージしない。
+
+- 必要なもの：リポジトリ secret `GEMINI_API_KEY`（Google AI Studio の
+  API キー）。GitHub の Settings > Secrets and variables > Actions >
+  New repository secret で、本人が直接登録する。チャットでは受け渡さない。
+  未登録のあいだは、ワークフローは何もせず成功で終わる。
+- Gemini が読むもの：PR のタイトルと説明、差分、`CLAUDE.md`、`README.md`、
+  必要に応じてリポジトリ内のほかのファイル。Gemini には読み取り専用の
+  ツールだけを渡し、GitHub のトークンは渡さない。コメントの投稿は別の
+  ステップが行う。
+- 既存の PR を後からレビューする：Actions タブの「Gemini PR review」→
+  「Run workflow」で PR 番号を入れて実行する。
+- モデルは run-gemini-cli の既定を使う。変える場合はワークフローの
+  `Run Gemini review` に `gemini_model` を足す。
+
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
