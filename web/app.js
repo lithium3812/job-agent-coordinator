@@ -1236,8 +1236,10 @@ async function submitDecline(hold) {
     return;
   }
   const ok = await respondToHold(hold, "declined", reason || null);
-  closeDeclineForm();
+  // Reload first: the open form keeps the page behind it blocked until the
+  // list no longer offers this hold.
   await loadAvailability();
+  closeDeclineForm();
   $("availability-message").textContent = ok
     ? "仮押さえをお断りしました。エージェントにメールでお知らせします。"
     : RESPOND_FAILED;
@@ -1292,8 +1294,8 @@ async function submitHoldForm() {
     await loadAvailability();
     return;
   }
-  closeHoldForm();
   await loadAvailability();
+  closeHoldForm();
   $("availability-message").textContent =
     `仮押さえしました（期限 ${formatJstShort(data.expires_at)}）。`;
 }
