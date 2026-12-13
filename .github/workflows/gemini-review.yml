@@ -44,7 +44,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEFAULT_GEMINI_MODEL: gemini-3.8-flash
+  # Gemini 4 Neon（安定版）。Flash では的外れな指摘が多かったため上位モデルにした
+  DEFAULT_GEMINI_MODEL: gemini-4-neon
   # Gemini に渡す差分の上限（文字数）。超えた分は切り捨て、その旨を伝える。
   MAX_DIFF_CHARS: '200000'
   # CLAUDE.md・README.md それぞれの上限（文字数）
@@ -55,7 +56,7 @@ jobs:
     # 下書き PR では走らない（手動実行は対象外）
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check GEMINI_API_KEY
         id: key
@@ -169,7 +170,7 @@ jobs:
           jq -n --rawfile sys "${t}/system.md" --rawfile ctx "${t}/context.md" '{
             systemInstruction: {parts: [{text: $sys}]},
             contents: [{role: "user", parts: [{text: $ctx}]}],
-            generationConfig: {temperature: 0.2, maxOutputTokens: 32768}
+            generationConfig: {maxOutputTokens: 65536}
           }' > "${t}/request.json"
 
       - name: Run Gemini review
@@ -186,7 +187,7 @@ jobs:
           url="https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent"
           # 混雑（429/503）のときだけ、1分待って1回だけやり直す
           for attempt in 1 2; do
-            status=$(curl -sS -o "${t}/response.json" -w '%{http_code}' \
+            status=$(curl -sS --max-time 900 -o "${t}/response.json" -w '%{http_code}' \
               -H "x-goog-api-key: ${GEMINI_API_KEY}" -H 'Content-Type: application/json' \
               --data-binary "@${t}/request.json" "${url}") || status=000
             echo "attempt ${attempt}: HTTP ${status}"

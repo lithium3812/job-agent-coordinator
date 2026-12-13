@@ -421,7 +421,7 @@
   コメントの投稿は別のステップが行う。コメントの末尾に使ったトークン数を出す。
 - 既存の PR を後からレビューする：Actions タブの「Gemini PR review」→
   「Run workflow」で PR 番号を入れて実行する。
-- モデルは既定で `gemini-3.8-flash`。変える場合はリポジトリ変数
+- モデルは既定で `gemini-4-neon`（Flash では的外れな指摘が多かったため）。変える場合はリポジトリ変数
   `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
   設定する。
 
