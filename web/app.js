@@ -1202,6 +1202,14 @@ $("hold-form-section").addEventListener("close", () => {
   holdFormSlot = null;
   $("hold-form-error").textContent = "";
 });
+// While a form is being sent, 閉じる is disabled and Esc does nothing, so the
+// send cannot finish into (and close) a form opened in the meantime.
+$("hold-form-section").addEventListener("cancel", (e) => {
+  if (runningActions.has("hold-form")) e.preventDefault();
+});
+$("decline-form-section").addEventListener("cancel", (e) => {
+  if (declineFormHold && runningActions.has(`hold:${declineFormHold.id}`)) e.preventDefault();
+});
 $("decline-form-section").addEventListener("close", () => {
   declineFormHold = null;
   $("decline-form-error").textContent = "";
@@ -1214,7 +1222,7 @@ $("decline-form").addEventListener("submit", (e) => {
   const hold = declineFormHold;
   if (!hold) return;
   // Same key as the hold's own buttons: 確定する cannot run meanwhile.
-  guarded(`hold:${hold.id}`, [submitButton(e.target)], () => submitDecline(hold), SENDING);
+  guarded(`hold:${hold.id}`, [submitButton(e.target), $("decline-cancel")], () => submitDecline(hold), SENDING);
 });
 
 async function submitDecline(hold) {
@@ -1242,7 +1250,7 @@ $("hold-start").addEventListener("change", () => {
 
 $("hold-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  guarded("hold-form", [submitButton(e.target)], submitHoldForm, SENDING);
+  guarded("hold-form", [submitButton(e.target), $("hold-cancel")], submitHoldForm, SENDING);
 });
 
 async function submitHoldForm() {
