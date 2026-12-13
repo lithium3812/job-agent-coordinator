@@ -2,20 +2,25 @@
 //
 // Called by the AFTER INSERT trigger on public.holds through pg_net with
 // {"hold_id": "<uuid>"}. Deployed with verify_jwt = false (pg_net sends no
-// JWT). The gate is public.claim_hold_notification(), callable only with the
-// service role: it returns data only for an existing hold created in the
-// last 10 minutes, and only once per hold.
+// JWT). Two gates: (1) the x-notify-secret header must match the
+// INTERNAL_NOTIFY_SECRET secret (constant-time; checked before anything
+// else); (2) public.claim_hold_notification(), callable only with the
+// service role: it returns data only while pilot.settings.notify_holds is
+// on, for an existing hold created in the last 10 minutes, and only once
+// per hold.
 //
 // Secrets (Dashboard -> Edge Functions -> Secrets):
-//   GMAIL_USER          sender = SMTP user = recipient (the seeker's address)
-//   GMAIL_APP_PASSWORD  Google app password (spaces are stripped)
+//   GMAIL_USER              sender = SMTP user = recipient (the seeker's address)
+//   GMAIL_APP_PASSWORD      Google app password (spaces are stripped)
+//   INTERNAL_NOTIFY_SECRET  shared with the DB (Vault: internal_notify_secret)
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are injected by Supabase.
 //
 // SMTP: smtp.gmail.com port 465 with implicit TLS. Supabase blocks outbound
 // ports 25 and 587 from Edge Functions, so STARTTLS on 587 is not possible.
 //
 // Responses: 200 sent / 200 {skipped:true} / 400 bad request /
-// 405 wrong method / 500 config missing or claim failed / 502 SMTP error.
+// 401 missing or wrong x-notify-secret / 405 wrong method /
+// 500 config missing or claim failed / 502 SMTP error.
 // No retry: the claim row stays after a failed send (pilot decision).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -33,6 +38,25 @@ type Claimed = {
   agent_name: string;
   self_test: boolean;
 };
+
+// Shared-secret gate. pg_net sends x-notify-secret (from Supabase Vault);
+// it must equal the INTERNAL_NOTIFY_SECRET function secret. Both sides are
+// hashed first so the comparison takes the same time whatever the input
+// length or content.
+// Duplicated verbatim in notify-hold-response/index.ts (each function is
+// deployed standalone, no _shared/); keep the two copies in sync.
+async function secretMatches(given: string | null, expected: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(given ?? "")),
+    crypto.subtle.digest("SHA-256", enc.encode(expected)),
+  ]);
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  let diff = given === null ? 1 : 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
 
 function json(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {
@@ -69,6 +93,19 @@ function buildMail(h: Claimed): { subject: string; text: string } {
 }
 
 Deno.serve(async (req) => {
+  // Caller authentication before anything else (fail closed): without the
+  // function's own secret, or without the matching header, nothing is
+  // parsed, claimed or sent.
+  const notifySecret = Deno.env.get("INTERNAL_NOTIFY_SECRET");
+  if (!notifySecret) {
+    console.log("HOLD_NOTIFY config missing (INTERNAL_NOTIFY_SECRET)");
+    return json(500, { error: "config missing" });
+  }
+  if (!(await secretMatches(req.headers.get("x-notify-secret"), notifySecret))) {
+    console.log("HOLD_NOTIFY unauthorized");
+    return json(401, { error: "unauthorized" });
+  }
+
   if (req.method !== "POST") {
     return json(405, { error: "method not allowed" });
   }

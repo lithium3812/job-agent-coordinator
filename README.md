@@ -315,6 +315,89 @@
 - 検証用SQL `supabase/tests/rls_multi_agent.sql` に項目35a–35i を追加
   （計66件）。2026-12-10 に本番で実行し 66件全て合格（0件失敗）。
 
+## 状況（2026-12-11：セキュリティ修正）
+
+**未適用**（リポジトリのみ）。`supabase/schema.sql` 末尾の
+「Security fixes (Step 1)」節（パート S-A / S-B）。ポリシーは15件のまま。
+
+- `progress_records.updated_by` はサーバー側だけの列にした：
+  BEFORE INSERT/UPDATE トリガーが `auth.uid()` を入れる。authenticated は
+  表単位の SELECT を失い、`updated_by` 以外の列だけ SELECT できる
+  （どのエージェントがどの記録を書いたかを API から集計できない）。
+  S-B で INSERT も列単位になり、`updated_by` の UPDATE 権限も外れる。
+  画面（`app.js?v=10`）は `updated_by` を送らない。
+- `holds` の削除：求職者は確定のみ（解除）、所有エージェントは仮押さえ中
+  のみ（取消）。お断りは誰も API から削除できない（理由は7日間残る）。
+  求職者が仮押さえ中を削除して `respond_to_hold()` を迂回することも
+  できない。画面のボタンは元からこの組み合わせだけ。
+- 通知：トリガーは Vault のシークレット `internal_notify_secret` を
+  ヘッダー `x-notify-secret` で送る。2つの Edge Function は関数の
+  シークレット `INTERNAL_NOTIFY_SECRET` と定数時間で比較し、不一致・
+  欠落は 401、自身のシークレット未設定は 500（fail closed）。
+  claim 関数3つも `pilot.settings` のキルスイッチを確認する
+  （`notify_holds` / `notify_hold_responses`。オフなら何も確定しない）。
+  シークレットの値はリポジトリに置かない。
+- 適用順（各段階で通知と画面が動き続ける順序）：
+  1. 乱数のシークレットを生成し、同じ値を Vault（`internal_notify_secret`）
+     と Edge Functions → Secrets（`INTERNAL_NOTIFY_SECRET`）に登録。
+     値は **1行の16進文字列** にする（例：`openssl rand -hex 32` の出力
+     64文字）。前後の空白・末尾の改行・引用符を含めないこと。HTTP ヘッダーは
+     前後の空白を落とすが、Vault と関数のシークレットは値をそのまま保存する
+     ため、1文字でも違うと以後の通知がすべて 401 になる。
+     旧関数はヘッダーも環境変数も見ないので影響なし。
+  2. パート S-A を適用。トリガーがヘッダーを送り始める（旧関数は無視）。
+     web v9 は `updated_by` を送り続けるが、S-A では INSERT は表単位・
+     `updated_by` の UPDATE も残るので保存できる（値はトリガーが上書き）。
+     続けて確認用SQL（リポジトリ外の `availability-step1-check.sql`）を実行。
+  - **ゲート（2 → 3 の間、必須）**：SQL エディタ（postgres）で次を実行し、
+    `true` であることを確認する（値そのものは表示しない）。
+    ```sql
+    select pilot.notify_headers() ? 'x-notify-secret' as has_secret;
+    ```
+    `false` なら 3 に進まない（新しい関数を出すと通知がすべて 401 で失われる）。
+    Vault を読めない場合は Postgres のログに
+    `failed to read internal_notify_secret from vault (<sqlstate>): <sqlerrm>`
+    が出る。シークレット名と Vault の登録を確認して 2 のチェックからやり直す。
+  3. 2つの Edge Function を再デプロイ（verify_jwt 無効のまま）。以後
+     ヘッダーなし・不一致は 401。デプロイ直後に副作用のない確認を行う
+     （どれも claim もメール送信もしない）。シークレットはシェル履歴に
+     残さないよう `read -rs` で読み込む：
+     ```sh
+     read -rs NOTIFY_SECRET   # 1行で貼り付けて Enter（画面に表示されない）
+     for f in notify-hold-created notify-hold-response; do
+       u="https://<project-ref>.supabase.co/functions/v1/$f"
+       curl -s -o /dev/null -w "$f no-header %{http_code}\n" -X POST -d '{}' "$u"                                  # 401
+       curl -s -o /dev/null -w "$f wrong     %{http_code}\n" -X POST -H 'x-notify-secret: wrong' -d '{}' "$u"     # 401
+       printf 'x-notify-secret: %s\n' "$NOTIFY_SECRET" |
+         curl -s -o /dev/null -w "$f valid {}  %{http_code}\n" -X POST -H @- \
+           -H 'Content-Type: application/json' -d '{}' "$u"                                                      # 400
+     done
+     unset NOTIFY_SECRET
+     ```
+     期待値：ヘッダーなし 401、不一致 401、正しいヘッダー＋`{}` は 400
+     （認証は通り、本文の検査で止まる）。500 は関数側の
+     `INTERNAL_NOTIFY_SECRET` 未設定、正しいヘッダーで 401 は2つの値の不一致。
+     そのあと自己テストの仮押さえで作成・確定/お断りのメールが届くことを確認。
+  4. web v10 を配信し、ブラウザの再読み込みを待つ。
+  5. パート S-B を適用（v9 のままのブラウザは記録の保存が 42501 になる）。
+  6. 検証用SQL を実行（S-B 適用後に 71件）。
+- 検証用SQL `supabase/tests/rls_multi_agent.sql` に項目36a–36e を追加し、
+  09b・26・31a・31c・34j の期待値を更新（計71件）。S-A のみの段階では
+  09b・31a・31c・36b・36c が想定どおり不合格になる。36e はキルスイッチ
+  オフで claim されないことに加え、オンに戻すと応答・解除の claim が各1行
+  返ることも確認する。36c は解除トリガーの `WHEN (old.status = 'confirmed')`
+  も確認する。`pilot.settings` の前提：検証用SQL は行を作り直す（スイッチは
+  列の既定値 true）ので、本番でスイッチをオフにしていても実行でき、終了時に
+  ロールバックで元に戻る。
+- レビュー対応（2026-12-11）：`pilot.notify_headers()` は volatile にし、
+  Vault を読めないときは sqlstate / sqlerrm をログに出す。この節のトリガー
+  関数（`progress_records_set_updated_by` と通知トリガー3つ）は
+  `search_path = ''`（参照はすべてスキーマ修飾済み）。確認用SQL に
+  C17（解除トリガーの WHEN）と C18（volatile / search_path）を追加。
+- 残る点：pg_net は送信待ちのリクエスト（ヘッダー含む）を
+  `net.http_request_queue` に一時的に保持する。`net` スキーマを
+  Data API に公開しないこと。
+
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。

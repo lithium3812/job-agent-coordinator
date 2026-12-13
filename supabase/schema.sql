@@ -49,6 +49,12 @@
 -- web v9 deployed; see that section). The progress_records definition and
 -- the grants block above still show next_date as originally applied.
 --
+-- 2026-12-11: the "Security fixes (Step 1)" section at the end of this
+-- file (updated_by server-only and not selectable, holds DELETE by status
+-- tightened, notify shared secret + kill switches in the claim RPCs) is
+-- NOT APPLIED yet. Once applied, the grants for progress_records in the
+-- "Data API grants" block are superseded by that section.
+--
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
 -- and authenticated. Every new table must revoke explicitly, as holds and
@@ -802,7 +808,7 @@ grant execute on function public.respond_to_hold(uuid, text, text) to authentica
 
 -- R5 delete: the seeker any hold but a declined one; the owning connected
 -- agent its own holds but not a confirmed one. Replaces one policy (the
--- count stays 15).
+-- count stays 15). Superseded by S3 in "Security fixes (Step 1)".
 drop policy "seeker or owning approved agent deletes holds" on public.holds;
 create policy "seeker or owning agent deletes holds by status"
   on public.holds for delete
@@ -1081,3 +1087,341 @@ alter table public.progress_records
 -- P4 drop the old column (its column grant goes with it), then grants
 alter table public.progress_records drop column next_date;
 grant update (status, next_at) on public.progress_records to authenticated;
+
+-- ===========================================================================
+-- Security fixes (Step 1) — added 2026-12-11
+-- ===========================================================================
+-- Status: NOT APPLIED. Apply in two parts (S-A, then S-B after web v10 is
+-- live) following the deploy sequence in README「状況（2026-12-11：
+-- セキュリティ修正）」. Policies stay at 15 (holds: 1 replaced).
+--
+-- What changes:
+--   S1 progress_records.updated_by is server-internal. A BEFORE INSERT OR
+--      UPDATE trigger sets it to auth.uid() (admin SQL without a JWT keeps
+--      whatever it wrote / the old value). authenticated loses table-level
+--      SELECT and gets column SELECT on every column except updated_by, so
+--      no agent can group the shared board by updated_by through the API.
+--      The existing policies still require updated_by = auth.uid(); WITH
+--      CHECK runs after BEFORE triggers, so the trigger value satisfies it.
+--      progress_records_touch (updated_at) is unchanged; the new trigger
+--      only touches updated_by.
+--   S2 (part S-B, after web v10 stops sending updated_by) INSERT becomes
+--      column-level (seeker_id, company, role, stage, status, next_at,
+--      memo) and UPDATE (updated_by) is revoked: a client that names
+--      updated_by, id, created_at or updated_at gets 42501.
+--   S3 holds DELETE: the seeker only a confirmed hold (解除, agent emailed);
+--      the owning connected agent only its own held hold (取消). Nobody
+--      deletes a declined hold through the API (the reason stays visible
+--      for 7 days), and a seeker cannot bypass respond_to_hold() by
+--      deleting a held hold. A user who is both seeker and agent gets the
+--      union, which still excludes declined holds.
+--   S4 Notification auth. The three notify triggers send the header
+--      x-notify-secret, read from Supabase Vault (secret name
+--      internal_notify_secret) by pilot.notify_headers(). Both Edge
+--      Functions compare it in constant time with their INTERNAL_NOTIFY_SECRET
+--      secret before touching Supabase and fail closed (401 wrong / missing
+--      header, 500 if their own secret is unset). If the Vault secret is
+--      missing the trigger still posts, without the header, and warns:
+--      that keeps the OLD (pre-Step-1) functions working while the steps
+--      are applied, and is rejected by the new functions.
+--      The secret value never appears in this repository.
+--      notify_headers() is volatile and, if Vault cannot be read, logs
+--      sqlstate / sqlerrm (never the value) before falling back. Gate
+--      before deploying the new functions (README step 2 -> 3):
+--      select pilot.notify_headers() ? 'x-notify-secret' as has_secret;
+--      must return true. The trigger functions of this section
+--      (set_updated_by and the three notify triggers) run with
+--      search_path = ''; every reference in them is schema-qualified
+--      (pg_catalog is always searched). holds_notify_after_release keeps
+--      relying on its trigger's WHEN (old.status = 'confirmed').
+--   S5 Kill switches inside the claim RPCs (defence in depth against a
+--      direct POST to the public function URL): claim_hold_notification
+--      returns nothing unless pilot.settings.notify_holds; the response and
+--      release claims return nothing unless notify_hold_responses. No
+--      settings row = off. Nothing is claimed while off.
+--
+-- Residual (not fixed here): pg_net keeps the queued request, including
+-- the x-notify-secret header, in net.http_request_queue until the worker
+-- sends it (normally well under a second). That table is owned by
+-- supabase_admin with ALL granted to PUBLIC, which postgres cannot revoke.
+-- It is reachable only by SQL, or by the Data API if the net schema is
+-- ever added to the exposed schemas; keep net unexposed.
+--
+-- Rollback (by hand): S1 drop trigger progress_records_set_updated_by and
+-- its function, grant select on public.progress_records to authenticated;
+-- S2 grant insert on public.progress_records, grant update (updated_by);
+-- S3 restore "seeker or owning agent deletes holds by status" from the
+-- "Hold responses (pilot)" section; S4/S5 re-run the N2/N3/N4 functions
+-- and claim_hold_notification from the earlier sections, drop function
+-- pilot.notify_headers(), and redeploy the previous Edge Functions.
+
+-- ---------------------------------------------------------------- part S-A
+
+-- S1 updated_by set by the server
+create or replace function public.progress_records_set_updated_by()
+returns trigger
+language plpgsql
+set search_path = ''          -- every reference below is schema-qualified
+as $$
+begin
+  -- Every API caller has a JWT (anon has no grants), so this always wins
+  -- for clients. Admin SQL (no JWT) keeps the value it wrote or, on
+  -- UPDATE, the old one.
+  if auth.uid() is not null then
+    new.updated_by := auth.uid();
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.progress_records_set_updated_by() from public, anon, authenticated;
+
+drop trigger if exists progress_records_set_updated_by on public.progress_records;
+create trigger progress_records_set_updated_by
+  before insert or update on public.progress_records
+  for each row execute function public.progress_records_set_updated_by();
+
+revoke select on public.progress_records from authenticated;
+grant select (id, seeker_id, company, role, stage, status, next_at, memo, created_at, updated_at)
+  on public.progress_records to authenticated;
+
+-- S3 holds delete by status
+drop policy if exists "seeker or owning agent deletes holds by status" on public.holds;
+drop policy if exists "seeker deletes confirmed, owning agent deletes held" on public.holds;
+create policy "seeker deletes confirmed, owning agent deletes held"
+  on public.holds for delete
+  using (
+    (seeker_id = auth.uid() and status = 'confirmed')
+    or (agent_id = auth.uid() and public.is_approved_agent(seeker_id) and status = 'held')
+  );
+
+-- S4 request headers for the notify triggers. pilot is not API-exposed;
+-- EXECUTE is revoked anyway because the result contains the secret.
+create or replace function pilot.notify_headers()
+returns jsonb
+language plpgsql
+volatile                      -- reads a mutable secret store and warns
+set search_path = ''
+as $$
+declare
+  v_secret text;
+begin
+  begin
+    select ds.decrypted_secret into v_secret
+      from vault.decrypted_secrets ds
+     where ds.name = 'internal_notify_secret';
+  exception when others then
+    -- Logged (never the value) so that a Vault problem is visible in the
+    -- Postgres logs instead of silently sending requests without the
+    -- header; README step 2 -> 3 gate checks has_secret before the
+    -- fail-closed functions are deployed.
+    raise warning 'failed to read internal_notify_secret from vault (%): %', sqlstate, sqlerrm;
+    v_secret := null;
+  end;
+  if v_secret is null or v_secret = '' then
+    raise warning 'internal_notify_secret not found in vault; notify request sent without x-notify-secret';
+    return '{"Content-Type":"application/json"}'::jsonb;
+  end if;
+  return jsonb_build_object('Content-Type', 'application/json', 'x-notify-secret', v_secret);
+end;
+$$;
+revoke all on function pilot.notify_headers() from public, anon, authenticated;
+
+create or replace function public.holds_notify_after_insert()
+returns trigger language plpgsql security definer
+set search_path = ''          -- every reference below is schema-qualified
+as $$
+begin
+  begin
+    if exists (select 1 from pilot.settings where notify_holds) then
+      perform net.http_post(
+        url := 'https://efpzfgrzimgtnuubzepb.supabase.co/functions/v1/notify-hold-created',
+        body := jsonb_build_object('hold_id', new.id),
+        headers := pilot.notify_headers(),
+        timeout_milliseconds := 15000
+      );
+    end if;
+  exception when others then
+    raise warning 'hold notification not queued: %', sqlerrm;
+  end;
+  return null;
+end;
+$$;
+revoke all on function public.holds_notify_after_insert() from public, anon, authenticated;
+
+create or replace function public.holds_notify_after_respond()
+returns trigger language plpgsql security definer
+set search_path = ''          -- every reference below is schema-qualified
+as $$
+begin
+  begin
+    if exists (select 1 from pilot.settings where notify_hold_responses) then
+      perform net.http_post(
+        url := 'https://efpzfgrzimgtnuubzepb.supabase.co/functions/v1/notify-hold-response',
+        body := jsonb_build_object('hold_id', new.id),
+        headers := pilot.notify_headers(),
+        timeout_milliseconds := 15000
+      );
+    end if;
+  exception when others then
+    raise warning 'hold response notification not queued: %', sqlerrm;
+  end;
+  return null;
+end;
+$$;
+revoke all on function public.holds_notify_after_respond() from public, anon, authenticated;
+
+create or replace function public.holds_notify_after_release()
+returns trigger language plpgsql security definer
+set search_path = ''          -- every reference below is schema-qualified
+as $$
+declare
+  v_id uuid;
+begin
+  -- Fires only for confirmed holds: the trigger holds_notify_after_release
+  -- has WHEN (old.status = 'confirmed') (section "Hold responses (pilot)";
+  -- check C17 / matrix 36c verify it). A dual-role user deleting their own
+  -- held hold therefore queues nothing.
+  if coalesce(auth.uid() = old.seeker_id, false) then
+    begin
+      if exists (select 1 from pilot.settings where notify_hold_responses) then
+        insert into pilot.hold_release_notifications
+          (hold_id, seeker_id, agent_id, company, date, start_time, end_time, confirmed_at)
+        values
+          (old.id, old.seeker_id, old.agent_id, old.company, old.date,
+           old.start_time, old.end_time, old.responded_at)
+        on conflict (hold_id) do nothing
+        returning id into v_id;
+        if v_id is not null then
+          perform net.http_post(
+            url := 'https://efpzfgrzimgtnuubzepb.supabase.co/functions/v1/notify-hold-response',
+            body := jsonb_build_object('release_id', v_id),
+            headers := pilot.notify_headers(),
+            timeout_milliseconds := 15000
+          );
+        end if;
+      end if;
+    exception when others then
+      raise warning 'hold release notification not queued: %', sqlerrm;
+    end;
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.holds_notify_after_release() from public, anon, authenticated;
+
+-- S5 kill switches inside the claims (bodies otherwise unchanged)
+create or replace function public.claim_hold_notification(p_hold_id uuid)
+returns table (company text, memo text, date_label text, time_label text,
+               expires_label text, agent_name text, self_test boolean)
+language plpgsql security definer set search_path = public, pilot
+as $$
+begin
+  if not exists (select 1 from pilot.settings where notify_holds) then
+    return;                                  -- kill switch off (or no settings row)
+  end if;
+  insert into pilot.hold_notifications (hold_id)
+  select h.id from public.holds h
+  where h.id = p_hold_id and h.created_at > now() - interval '10 minutes'
+  on conflict do nothing;
+  if not found then return; end if;          -- unknown, stale, or already sent
+  return query
+  select h.company, h.memo,
+         to_char(h.date, 'YYYY/MM/DD') || '(' ||
+           (array['日','月','火','水','木','金','土'])[extract(dow from h.date)::int + 1] || ')',
+         to_char(h.start_time, 'HH24:MI') || '–' || to_char(h.end_time, 'HH24:MI'),
+         to_char(h.expires_at at time zone 'Asia/Tokyo', 'YYYY/MM/DD HH24:MI'),
+         coalesce(a.display_name, '名前未設定のエージェント'),
+         h.agent_id = h.seeker_id
+  from public.holds h left join public.agents a on a.id = h.agent_id
+  where h.id = p_hold_id;
+end;
+$$;
+revoke all on function public.claim_hold_notification(uuid) from public, anon, authenticated;
+grant execute on function public.claim_hold_notification(uuid) to service_role;
+
+create or replace function public.claim_hold_response_notification(p_hold_id uuid)
+returns table (decision text, company text, memo text, date_label text,
+               time_label text, decline_reason text, responded_label text,
+               seeker_name text, agent_name text, agent_email text, self_test boolean)
+language plpgsql security definer set search_path = public, pilot
+as $$
+begin
+  if not exists (select 1 from pilot.settings where notify_hold_responses) then
+    return;                                  -- kill switch off (or no settings row)
+  end if;
+  insert into pilot.hold_response_notifications (hold_id)
+  select h.id from public.holds h
+  where h.id = p_hold_id
+    and h.status in ('confirmed', 'declined')
+    and h.responded_at > now() - interval '10 minutes'
+  on conflict do nothing;
+  if not found then return; end if;          -- unknown, stale, or already sent
+  return query
+  select h.status, h.company, h.memo,
+         to_char(h.date, 'YYYY/MM/DD') || '(' ||
+           (array['日','月','火','水','木','金','土'])[extract(dow from h.date)::int + 1] || ')',
+         to_char(h.start_time, 'HH24:MI') || '–' || to_char(h.end_time, 'HH24:MI'),
+         h.decline_reason,
+         to_char(h.responded_at at time zone 'Asia/Tokyo', 'YYYY/MM/DD HH24:MI'),
+         coalesce(s.display_name, '求職者'),
+         coalesce(a.display_name, 'エージェント'),
+         nullif(btrim(u.email), '')::text,
+         h.agent_id = h.seeker_id
+  from public.holds h
+  join public.seekers s on s.id = h.seeker_id
+  left join public.agents a on a.id = h.agent_id
+  left join auth.users u on u.id = h.agent_id
+  where h.id = p_hold_id;
+end;
+$$;
+revoke all on function public.claim_hold_response_notification(uuid) from public, anon, authenticated;
+grant execute on function public.claim_hold_response_notification(uuid) to service_role;
+
+create or replace function public.claim_hold_release_notification(p_release_id uuid)
+returns table (company text, date_label text, time_label text,
+               confirmed_label text, released_label text,
+               seeker_name text, agent_name text, agent_email text, self_test boolean)
+language plpgsql security definer set search_path = public, pilot
+as $$
+begin
+  if not exists (select 1 from pilot.settings where notify_hold_responses) then
+    return;                                  -- kill switch off (or no settings row)
+  end if;
+  return query
+  with c as (
+    update pilot.hold_release_notifications r
+       set claimed_at = now()
+     where r.id = p_release_id
+       and r.claimed_at is null
+       and r.released_at > now() - interval '10 minutes'
+    returning r.*
+  )
+  select c.company,
+         to_char(c.date, 'YYYY/MM/DD') || '(' ||
+           (array['日','月','火','水','木','金','土'])[extract(dow from c.date)::int + 1] || ')',
+         to_char(c.start_time, 'HH24:MI') || '–' || to_char(c.end_time, 'HH24:MI'),
+         coalesce(to_char(c.confirmed_at at time zone 'Asia/Tokyo', 'YYYY/MM/DD HH24:MI'), '不明'),
+         to_char(c.released_at at time zone 'Asia/Tokyo', 'YYYY/MM/DD HH24:MI'),
+         coalesce(s.display_name, '求職者'),
+         coalesce(a.display_name, 'エージェント'),
+         nullif(btrim(u.email), '')::text,
+         c.agent_id = c.seeker_id
+  from c
+  left join public.seekers s on s.id = c.seeker_id
+  left join public.agents a on a.id = c.agent_id
+  left join auth.users u on u.id = c.agent_id;
+end;
+$$;
+revoke all on function public.claim_hold_release_notification(uuid) from public, anon, authenticated;
+grant execute on function public.claim_hold_release_notification(uuid) to service_role;
+
+-- ---------------------------------------------------------------- part S-B
+-- Only after web v10 (app.js?v=10, no updated_by in the payload) is live:
+-- v9 still sends updated_by and would get 42501 on every record save.
+
+-- S2 the client can no longer name updated_by (or id / created_at /
+-- updated_at) on insert, nor updated_by on update.
+revoke insert on public.progress_records from authenticated;
+grant insert (seeker_id, company, role, stage, status, next_at, memo)
+  on public.progress_records to authenticated;
+revoke update (updated_by) on public.progress_records from authenticated;
