@@ -1271,5 +1271,12 @@ window.addEventListener("hashchange", () => {
   if (currentUser) route();
 });
 
-supabaseClient.auth.onAuthStateChange(() => refreshSession());
+// Re-render only when the signed-in user changes. supabase-js also reports
+// SIGNED_IN each time the browser tab becomes visible again, and
+// TOKEN_REFRESHED about once an hour, for the same user; re-rendering then
+// closed an open hold / decline form and lost what was typed in it.
+supabaseClient.auth.onAuthStateChange((event, session) => {
+  if ((session?.user?.id ?? null) === (currentUser?.id ?? null)) return;
+  refreshSession();
+});
 refreshSession();
