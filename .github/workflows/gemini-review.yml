@@ -1,7 +1,13 @@
 # Gemini による PR 自動レビュー
 #
-# - PR を開いた・更新した・再オープンしたときに、Gemini が差分をレビューし、
-#   結果を PR にコメントする（Muse と Claude が同じレビューを見るため）。
+# - PR を開いたときに、Gemini が差分をレビューし、結果を PR にコメントする
+#   （Muse と Claude が同じレビューを見るため）。
+# - 費用を抑えるため（月額上限 ¥3,000）、自動で走るのは次の場合だけ：
+#   - 下書きでない PR が開かれたとき（opened）
+#   - 下書きから「レビュー可」に変わったとき（ready_for_review）。ただし、
+#     その PR にもう Gemini のレビューが付いていれば走らない
+#   - ドキュメント（*.md、docs/）だけの変更では走らない
+#   push による更新（synchronize）や再オープンでは走らない。
 # - 既存の PR を後からレビューしたいときは、Actions タブの
 #   「Gemini PR review」→「Run workflow」で PR 番号を指定する。
 # - Gemini には読み取り専用のツールしか渡さず、GitHub のトークンも渡さない。
@@ -13,7 +19,10 @@ name: Gemini PR review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, ready_for_review]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -25,12 +34,16 @@ permissions:
   contents: read
   pull-requests: write
 
+# 同じ PR のレビューは同時に1本だけ。途中の実行は止めずに待たせる
+# （止めると、それまでの API 利用が無駄になるため）。
 concurrency:
   group: gemini-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   review:
+    # 下書き PR では走らない（手動実行は対象外）
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -60,9 +73,21 @@ jobs:
             echo "base_sha=$(jq -r .base.sha "${RUNNER_TEMP}/pr.json")"
             echo "head_sha=$(jq -r .head.sha "${RUNNER_TEMP}/pr.json")"
           } >> "$GITHUB_OUTPUT"
+          # 自動実行では、同じ PR に成功したレビューが既にあれば繰り返さない
+          # （手動実行は明示的な依頼なので、いつでも走らせる）
+          run=true
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            done_count=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
+              --jq '[.[] | select(.body | contains("<!-- gemini-review:ok -->"))] | length')
+            if [ "${done_count}" -gt 0 ]; then
+              echo "::notice title=Gemini review skipped::PR #${PR_NUMBER} には既に Gemini のレビューがあります。もう一度レビューするときは手動実行してください。"
+              run=false
+            fi
+          fi
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR head
-        if: steps.key.outputs.present == 'true'
+        if: steps.pr.outputs.run == 'true'
         uses: actions/checkout@v4
         with:
           ref: refs/pull/${{ steps.pr.outputs.number }}/head
@@ -71,7 +96,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare diff and PR description
-        if: steps.key.outputs.present == 'true'
+        if: steps.pr.outputs.run == 'true'
         env:
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -84,7 +109,7 @@ jobs:
           echo "diff: $(wc -l < .gemini-review/pr.diff) lines"
 
       - name: Run Gemini review
-        if: steps.key.outputs.present == 'true'
+        if: steps.pr.outputs.run == 'true'
         id: gemini
         uses: google-github-actions/run-gemini-cli@v0
         env:
@@ -136,7 +161,7 @@ jobs:
             One or two sentences on test coverage of this change.
 
       - name: Post review comment
-        if: ${{ !cancelled() && steps.key.outputs.present == 'true' && steps.pr.outputs.number != '' }}
+        if: ${{ !cancelled() && steps.pr.outputs.run == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
@@ -149,7 +174,10 @@ jobs:
           set -euo pipefail
           body="${RUNNER_TEMP}/comment.md"
           if [ "${GEMINI_OUTCOME}" = "success" ] && [ -n "${SUMMARY}" ]; then
-            printf '%s\n' "${SUMMARY}" | head -c 60000 > "${body}"
+            {
+              echo "<!-- gemini-review:ok -->"
+              printf '%s\n' "${SUMMARY}" | head -c 60000
+            } > "${body}"
           else
             {
               echo "## Gemini レビュー"

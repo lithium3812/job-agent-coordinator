@@ -400,10 +400,15 @@
 
 ## PR の自動レビュー（Gemini）
 
-`.github/workflows/gemini-review.yml` が、PR を開いた・更新した・再オープン
-したときに Gemini で差分をレビューし、結果を PR にコメントする。Muse と
-Claude は同じコメントを見て、妥当な指摘だけをブランチで直す。Gemini の承認
-だけではマージしない。
+`.github/workflows/gemini-review.yml` が、PR を開いたときに Gemini で差分を
+レビューし、結果を PR にコメントする。Muse と Claude は同じコメントを見て、
+妥当な指摘だけをブランチで直す。Gemini の承認だけではマージしない。
+
+- 費用（月額上限 ¥3,000）を抑えるため、自動で走るのは下書きでない PR を
+  開いたときと、下書きから「レビュー可」に変えたとき（まだレビューが無い
+  場合）だけ。push による更新、再オープン、下書き PR、ドキュメント
+  （`*.md`、`docs/`）だけの変更では走らない。修正後にもう一度見てほしい
+  ときは手動実行する。
 
 - 必要なもの：リポジトリ secret `GEMINI_API_KEY`（Google AI Studio の
   API キー）。GitHub の Settings > Secrets and variables > Actions >
