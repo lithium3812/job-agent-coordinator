@@ -820,12 +820,20 @@ function closeDeclineForm() {
 }
 
 function openHoldForm(date, slot, seg) {
+  // The page may have stayed open while this free time passed (tab switches
+  // no longer redraw it). Redraw instead of opening a form with no valid start.
+  const earliest = earliestHoldStart(date);
+  if (earliest >= toMinutes(seg.end)) {
+    renderAvailability();
+    $("availability-message").textContent = "この空き時間はもう過ぎています。表示を更新しました。";
+    return;
+  }
   holdFormSlot = { date, start: slot.start, end: slot.end };
   $("hold-form").reset();
   $("hold-form-error").textContent = "";
   $("hold-form-slot").textContent = `${formatDayHeading(date)} 空き ${slot.start}–${slot.end}`;
   // Today the default start is the next 5-minute mark after now.
-  const start = fromMinutes(Math.max(toMinutes(seg.start), earliestHoldStart(date)));
+  const start = fromMinutes(Math.max(toMinutes(seg.start), earliest));
   $("hold-date").value = date;
   $("hold-start").value = start;
   $("hold-end").value = defaultHoldEnd(start, seg.end);
