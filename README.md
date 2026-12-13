@@ -414,14 +414,16 @@
   API キー）。GitHub の Settings > Secrets and variables > Actions >
   New repository secret で、本人が直接登録する。チャットでは受け渡さない。
   未登録のあいだは、ワークフローは何もせず成功で終わる。
-- Gemini が読むもの：PR のタイトルと説明、差分、`CLAUDE.md`、`README.md`、
-  必要に応じてリポジトリ内のほかのファイル。Gemini には読み取り専用の
-  ツールだけを渡し、GitHub のトークンは渡さない。コメントの投稿は別の
-  ステップが行う。
+- Gemini に渡すもの：PR のタイトルと説明、差分、`CLAUDE.md`、`README.md`
+  だけを、Gemini API への1回のリクエストにまとめて渡す（差分は20万字、
+  各文書は4万字で打ち切る）。Gemini がファイルを読み回る方式は入力トークンが
+  膨らんで利用上限に達したのでやめた。GitHub のトークンは Gemini 側に渡さず、
+  コメントの投稿は別のステップが行う。コメントの末尾に使ったトークン数を出す。
 - 既存の PR を後からレビューする：Actions タブの「Gemini PR review」→
   「Run workflow」で PR 番号を入れて実行する。
-- モデルは run-gemini-cli の既定を使う。変える場合はワークフローの
-  `Run Gemini review` に `gemini_model` を足す。
+- モデルは既定で `gemini-3.8-flash`。変える場合はリポジトリ変数
+  `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
+  設定する。
 
 ## セットアップ
 
