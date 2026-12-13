@@ -636,13 +636,16 @@ function renderDeclined(container) {
   container.appendChild(section);
 }
 
-// Free part of a slot. Agents can click it to open the hold form.
+// Free part of a slot. Agents can click it to open the hold form, unless
+// the time has already passed (greyed out, not clickable).
 function freeChip(date, slot, seg) {
   const text = `${seg.start}–${seg.end}`;
-  if (view !== "agent") {
+  const past = earliestHoldStart(date) >= toMinutes(seg.end);
+  if (view !== "agent" || past) {
     const chip = document.createElement("span");
-    chip.className = "avail-slot";
+    chip.className = "avail-slot" + (past ? " is-past" : "");
     chip.textContent = text;
+    if (past && view === "agent") chip.title = "過ぎた時間は仮押さえできません";
     return chip;
   }
   const btn = document.createElement("button");
@@ -789,9 +792,11 @@ function openHoldForm(date, slot, seg) {
   $("hold-form").reset();
   $("hold-form-error").textContent = "";
   $("hold-form-slot").textContent = `${formatDayHeading(date)} 空き ${slot.start}–${slot.end}`;
+  // Today the default start is the next 5-minute mark after now.
+  const start = fromMinutes(Math.max(toMinutes(seg.start), earliestHoldStart(date)));
   $("hold-date").value = date;
-  $("hold-start").value = seg.start;
-  $("hold-end").value = defaultHoldEnd(seg.start, seg.end);
+  $("hold-start").value = start;
+  $("hold-end").value = defaultHoldEnd(start, seg.end);
   $("hold-form-section").showModal();
   $("hold-company").focus();
 }
@@ -816,6 +821,7 @@ function validateHold(slot, start, end, company) {
   const e = toMinutes(end);
   if (Number.isNaN(s) || Number.isNaN(e)) return "開始・終了時刻を入力してください。";
   if (e <= s) return "終了時刻は開始時刻より後にしてください。";
+  if (startsInPast(slot.date, s)) return "過ぎた時刻には仮押さえできません。開始時刻を現在より後にしてください。";
   if (s < toMinutes(slot.start) || e > toMinutes(slot.end)) {
     return `空き時間（${slot.start}–${slot.end}）の範囲内で指定してください。`;
   }
@@ -850,6 +856,31 @@ function formatGeneratedAt(value) {
     }).formatToParts(date).map((p) => [p.type, p.value]),
   );
   return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+// Minutes since 00:00 JST, now.
+function nowMinutesJst() {
+  const p = jstParts(new Date());
+  return Number(p.hour) * 60 + Number(p.minute);
+}
+
+// Holds may not start in the past: not on an earlier day, and today not at
+// or before the current minute. Checked here only for now; the database
+// check is planned as the first migration once migrations are applied by
+// CI (Step 3).
+function startsInPast(date, startMinutes) {
+  const today = todayJst();
+  return date < today || (date === today && startMinutes <= nowMinutesJst());
+}
+
+// Earliest start offered on a date, in minutes: none on past days, the next
+// 5-minute mark after now today (the time inputs step by 5 minutes), any
+// time on later days.
+function earliestHoldStart(date) {
+  const today = todayJst();
+  if (date < today) return Infinity;
+  if (date > today) return 0;
+  return Math.floor(nowMinutesJst() / 5) * 5 + 5;
 }
 
 // Today's date in JST as "YYYY-MM-DD".

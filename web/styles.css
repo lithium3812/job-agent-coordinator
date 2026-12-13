@@ -693,6 +693,13 @@ button.avail-slot:hover {
   background: #dde7fb;
 }
 
+/* Free time that has already passed: shown, but not offered. */
+.avail-slot.is-past {
+  background: var(--declined-bg);
+  color: var(--muted);
+  font-weight: 400;
+}
+
 /* Holds: amber, full width, clearly not free time. */
 .hold-chip {
   display: flex;
