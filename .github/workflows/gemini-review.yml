@@ -87,6 +87,10 @@ jobs:
         if: steps.key.outputs.present == 'true'
         id: gemini
         uses: google-github-actions/run-gemini-cli@v0
+        env:
+          # CI ではチェックアウトしたこのリポジトリを信頼済みとして扱う
+          # （未設定だと Gemini CLI が「信頼されていないフォルダ」として止まる）
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           # 読み取り専用のツールだけを許可する（書き込み・シェル・Web は無し）
