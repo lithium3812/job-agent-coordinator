@@ -414,15 +414,25 @@
   API キー）。GitHub の Settings > Secrets and variables > Actions >
   New repository secret で、本人が直接登録する。チャットでは受け渡さない。
   未登録のあいだは、ワークフローは何もせず成功で終わる。
-- Gemini に渡すもの：PR のタイトルと説明、差分、`CLAUDE.md`、`README.md`
-  だけを、Gemini API への1回のリクエストにまとめて渡す（差分は20万字、
-  各文書は4万字で打ち切る）。Gemini がファイルを読み回る方式は入力トークンが
-  膨らんで利用上限に達したのでやめた。GitHub のトークンは Gemini 側に渡さず、
-  コメントの投稿は別のステップが行う。コメントの末尾に使ったトークン数を出す。
+- Gemini に渡すもの：差分だけでは目的が分からず的外れな指摘が出るので、
+  背景も一緒に、Gemini API への1回のリクエストにまとめて渡す。
+  1. PR のタイトル・説明・ブランチ名
+  2. そこから参照される Issue（`#5` や `issue-5` のような書き方、最大5件）
+  3. 背景ファイル：`.github/gemini-review/context-files.txt` に並べたファイル
+     （規約・計画・ADR など。この一覧を編集すれば渡すものを足し引きできる）
+  4. 変更されたファイルの変更後の全体（行番号つき）
+  5. 差分
+  大きさには上限がある（差分20万字、背景ファイル1つ4万字・合計15万字、
+  Issue 1つ2万字、変更後ファイル1つ6万字・合計30万字）。超えた分は切り、
+  そのことを Gemini に伝える。Notion は読まないので、レビューに必要な計画は
+  PR の説明にリンクと要点を書く。Gemini がファイルを読み回る方式は入力
+  トークンが膨らんで利用上限に達したのでやめた。GitHub のトークンは
+  Gemini 側に渡さず、コメントの投稿は別のステップが行う。コメントの末尾に
+  使ったトークン数を出す。
 - 既存の PR を後からレビューする：Actions タブの「Gemini PR review」→
   「Run workflow」で PR 番号を入れて実行する。
-- モデルは既定で `gemini-4-neon`（Flash では的外れな指摘が多かったため）。変える場合はリポジトリ変数
-  `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
+- モデルは既定で `gemini-4-neon`（Flash では的外れな指摘が多かったため）。
+  変える場合はリポジトリ変数 `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
   設定する。
 
 ## セットアップ
