@@ -730,6 +730,24 @@ button.avail-slot:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* Hold or busy block only partly inside the free time. Keeps the chip's
+   own status colour (colour means status); a white pill in that colour.
+   Not dashed: a dashed border means 予定あり. */
+.partial-label {
+  display: inline-block;
+  padding: 0 var(--s2);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.busy-chip .partial-label {
+  margin-left: var(--s1);
+}
+
 .hold-company {
   font-weight: 600;
 }

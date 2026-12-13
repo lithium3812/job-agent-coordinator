@@ -548,6 +548,26 @@ function splitSlot(slot, dayHolds) {
   return segments;
 }
 
+// Does the item lie wholly within the day's free slots (possibly across
+// adjacent slots)?
+function withinSlots(item, slots) {
+  const start = toMinutes(item.start);
+  const end = toMinutes(item.end);
+  let covered = 0;
+  for (const slot of slots) {
+    covered += Math.max(0, Math.min(end, toMinutes(slot.end)) - Math.max(start, toMinutes(slot.start)));
+  }
+  return covered >= end - start;
+}
+
+// Marks a hold or busy block that is only partly inside the free time.
+function partialLabel() {
+  const label = document.createElement("span");
+  label.className = "partial-label";
+  label.textContent = "一部が空き時間外";
+  return label;
+}
+
 function formatDayHeading(date) {
   const [y, m, d] = String(date).split("-").map(Number);
   const weekday = WEEKDAYS_JA[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
@@ -587,19 +607,28 @@ function renderAvailability() {
       none.textContent = "空きがありません";
       section.appendChild(none);
     }
+    // Each hold or busy block is drawn once. One that lies wholly within the
+    // free slots is drawn in its slot as before; one that only partly
+    // overlaps them (e.g. the calendar changed after it was placed, or it
+    // spans two slots) is drawn in the first slot it touches and marked
+    // 一部が空き時間外, with its full time. The free segments around it are
+    // still cut by every slot it touches.
     const shown = new Set();
     for (const slot of day.slots) {
       const row = document.createElement("div");
       row.className = "avail-row";
       for (const seg of splitSlot(slot, dayItems)) {
         if (seg.hold) {
-          shown.add(itemKey(seg.hold));
-          row.appendChild(seg.hold.busy ? busyChip(seg.hold) : holdChip(seg.hold));
+          const key = itemKey(seg.hold);
+          if (shown.has(key)) continue; // already drawn in an earlier slot
+          shown.add(key);
+          const partial = !withinSlots(seg.hold, day.slots);
+          row.appendChild(seg.hold.busy ? busyChip(seg.hold, partial) : holdChip(seg.hold, partial));
         } else {
           row.appendChild(freeChip(day.date, slot, seg));
         }
       }
-      section.appendChild(row);
+      if (row.childElementCount > 0) section.appendChild(row);
     }
     // Holds that no longer fall inside any current free slot (e.g. the
     // calendar changed after the hold was placed). Holds with details only.
@@ -659,10 +688,11 @@ function freeChip(date, slot, seg) {
 
 // Another agent's hold: time only. Not clickable; no company, memo, agent
 // or expiry (the data never reaches the client).
-function busyChip(block) {
+function busyChip(block, partial = false) {
   const chip = document.createElement("span");
   chip.className = "busy-chip";
   chip.textContent = `予定あり ${block.start}–${block.end}`;
+  if (partial) chip.append(" ", partialLabel());
   return chip;
 }
 
@@ -670,14 +700,14 @@ function busyChip(block) {
 // declined: grey, with the reason (read-only).
 // Seeker actions: held -> 確定する / お断りする; confirmed -> 解除.
 // Agent actions: own held -> 取消 (confirmed and declined: none).
-function holdChip(hold) {
+function holdChip(hold, partial = false) {
   const status = hold.status || "held";
   const chip = document.createElement("span");
   chip.className = "hold-chip" + (status === "held" ? "" : ` is-${status}`);
   chip.dataset.holdId = hold.id;
   chip.dataset.status = status;
   // Split into spans for layout only; the chip's textContent reads e.g.
-  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ エージェント][ メモ：…][buttons]".
+  // "仮押さえ中 HH:MM–HH:MM [一部が空き時間外 ]企業（期限 M/D HH:MM）[ エージェント][ メモ：…][buttons]".
   const part = (className, text) => {
     const span = document.createElement("span");
     span.className = className;
@@ -688,7 +718,9 @@ function holdChip(hold) {
   const time = status === "declined"
     ? `${formatDayHeading(hold.date)} ${hold.start}–${hold.end}`
     : `${hold.start}–${hold.end}`;
-  chip.append(part("hold-badge", badge), " ", part("hold-time", time), " ", part("hold-company", hold.company));
+  chip.append(part("hold-badge", badge), " ", part("hold-time", time), " ");
+  if (partial) chip.append(partialLabel(), " ");
+  chip.append(part("hold-company", hold.company));
   if (status === "held") chip.append(part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`));
   else if (status === "confirmed") chip.append(part("hold-expiry", `（確定 ${formatJstShort(hold.responded_at)}）`));
   if (view === "seeker") chip.append(" ", part("hold-agent", agentLabel(hold.agent_id)));
