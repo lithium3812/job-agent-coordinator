@@ -89,7 +89,7 @@ declare
   rec_p uuid;      -- A's 二次面接 / scheduled record (35a, 35g)
   ts timestamptz;  -- day 14:00 Asia/Tokyo
   st3 text;
-  r_k uuid;    -- A 18:00-19:00 on day2 (kill switch, 36d)
+  r_k uuid;    -- A 19:00-20:00 on day2 (kill switch, 36d)
   rel_a uuid;  -- r_a's release snapshot (34j; kill switch, 36e)
   rows_on  int;  -- 36e response claim with the switch on
   rows_on2 int;  -- 36e release claim with the switch on
@@ -846,7 +846,7 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', a, 'role', 'authenticated')::text, true);
   set local role authenticated;
   insert into public.holds (seeker_id, agent_id, date, start_time, end_time, company)
-    values (s, a, day2, '18:00', '19:00', '会社A') returning id into r_k;
+    values (s, a, day2, '19:00', '20:00', '会社A') returning id into r_k;
   reset role;
   update pilot.settings set notify_holds = false;
   select count(*) into n from public.claim_hold_notification(r_k);
