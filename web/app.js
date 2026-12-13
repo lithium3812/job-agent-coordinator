@@ -57,6 +57,31 @@ let holdFormSlot = null;     // { date, start, end } of the slot the open hold f
 let declineFormHold = null;  // hold the open decline form belongs to
 const DECLINED_DAYS = 7;
 
+// Double-submit guard: one run per key at a time. While an action runs its
+// buttons are disabled (and, with a label, the first one shows it); they are
+// restored afterwards. A second click or Enter during the request is ignored,
+// so a record or hold is never created twice and the second request never
+// produces a misleading error.
+const runningActions = new Set();
+async function guarded(key, buttons, action, label = null) {
+  if (runningActions.has(key)) return;
+  runningActions.add(key);
+  const saved = buttons.filter(Boolean).map((b) => ({ b, disabled: b.disabled, text: b.textContent }));
+  for (const { b } of saved) b.disabled = true;
+  if (label && saved[0]) saved[0].b.textContent = label;
+  try {
+    await action();
+  } finally {
+    runningActions.delete(key);
+    for (const { b, disabled, text } of saved) {
+      b.disabled = disabled;
+      b.textContent = text;
+    }
+  }
+}
+const SENDING = "送信中…";
+const submitButton = (form) => form.querySelector('button[type="submit"]');
+
 // Errors: Postgres / PostgREST text never reaches the screen.
 function friendlyError(prefix, error) {
   if (error) console.error(prefix, error);
@@ -679,13 +704,15 @@ function holdChip(hold) {
     btn.addEventListener("click", onClick);
     buttons.push(btn);
   };
+  // Requests on one hold run one at a time (see guarded).
+  const send = (action) => () => guarded(`hold:${hold.id}`, buttons, action);
   if (view === "seeker" && status === "held") {
-    button("確定する", " btn-confirm", () => confirmHold(hold));
+    button("確定する", " btn-confirm", send(() => confirmHold(hold)));
     button("お断りする", "", () => openDeclineForm(hold));
   } else if (view === "seeker" && status === "confirmed") {
-    button("解除", "", () => deleteHold(hold, "解除"));
+    button("解除", "", send(() => deleteHold(hold, "解除")));
   } else if (view === "agent" && status === "held" && hold.agent_id === currentUser?.id) {
-    button("取消", "", () => deleteHold(hold, "取消"));
+    button("取消", "", send(() => deleteHold(hold, "取消")));
   }
   if (buttons.length > 0) {
     const actions = document.createElement("span");
@@ -1038,8 +1065,12 @@ function resetForm() {
 
 // ------------------------------------------------------------------ events
 
-$("login-form").addEventListener("submit", async (e) => {
+$("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  guarded("login", [submitButton(e.target)], sendLoginLink, SENDING);
+});
+
+async function sendLoginLink() {
   const email = $("login-email").value;
   const { error } = await supabaseClient.auth.signInWithOtp({
     email,
@@ -1051,7 +1082,7 @@ $("login-form").addEventListener("submit", async (e) => {
   $("login-message").textContent = error
     ? "ログインリンクを送信できませんでした。時間をおいてもう一度お試しください。"
     : "ログインリンクを送信しました。メールを確認してください。";
-});
+}
 
 $("logout-button").addEventListener("click", async () => {
   await supabaseClient.auth.signOut();
@@ -1074,7 +1105,7 @@ for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  submitNameForm();
+  guarded("join", [submitButton(e.target)], submitNameForm, SENDING);
 });
 $("join-cancel").addEventListener("click", () => route());
 $("my-name-edit").addEventListener("click", () => {
@@ -1101,10 +1132,15 @@ $("decline-cancel").addEventListener("click", closeDeclineForm);
 
 // The reason is optional; the database trims it, collapses control
 // characters and limits it to 200 characters.
-$("decline-form").addEventListener("submit", async (e) => {
+$("decline-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const hold = declineFormHold;
   if (!hold) return;
+  // Same key as the hold's own buttons: 確定する cannot run meanwhile.
+  guarded(`hold:${hold.id}`, [submitButton(e.target)], () => submitDecline(hold), SENDING);
+});
+
+async function submitDecline(hold) {
   const reason = $("decline-reason").value.replace(/\s+/g, " ").trim();
   if (reason.length > 200) {
     $("decline-form-error").textContent = "理由は200字以内で入力してください。";
@@ -1120,15 +1156,19 @@ $("decline-form").addEventListener("submit", async (e) => {
   $("availability-message").textContent = ok
     ? "仮押さえをお断りしました。エージェントにメールでお知らせします。"
     : RESPOND_FAILED;
-});
+}
 
 $("hold-start").addEventListener("change", () => {
   if (!holdFormSlot) return;
   $("hold-end").value = defaultHoldEnd($("hold-start").value, holdFormSlot.end);
 });
 
-$("hold-form").addEventListener("submit", async (e) => {
+$("hold-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  guarded("hold-form", [submitButton(e.target)], submitHoldForm, SENDING);
+});
+
+async function submitHoldForm() {
   const slot = holdFormSlot;
   if (!slot) return;
   const start = $("hold-start").value.slice(0, 5);
@@ -1171,10 +1211,14 @@ $("hold-form").addEventListener("submit", async (e) => {
   await loadAvailability();
   $("availability-message").textContent =
     `仮押さえしました（期限 ${formatJstShort(data.expires_at)}）。`;
+}
+
+$("record-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  guarded("record-form", [submitButton(e.target)], submitRecordForm, SENDING);
 });
 
-$("record-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function submitRecordForm() {
   if (view !== "agent" || !currentSeeker) {
     $("record-form-message").textContent = "求職者を選び直してください。";
     location.hash = "#/";
@@ -1215,7 +1259,7 @@ $("record-form").addEventListener("submit", async (e) => {
   if (ok) resetForm();
   await loadRecords();
   $("record-form-message").textContent = message;
-});
+}
 
 window.addEventListener("hashchange", () => {
   if (currentUser) route();
