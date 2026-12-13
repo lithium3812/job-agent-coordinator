@@ -811,21 +811,35 @@ button.avail-slot:hover {
   font-weight: 600;
 }
 
-/* Hold form: bottom sheet on phones, centred dialog on wider screens.
-   The backdrop is a large spread shadow, so no extra markup is needed. */
+/* Hold / decline forms: modal <dialog>, bottom sheet on phones, centred on
+   wider screens. The browser's ::backdrop covers the page and takes the
+   clicks; the user agent's dialog box styles are reset here. */
 .sheet {
   position: fixed;
+  top: auto;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 50;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  border: 0;
   max-height: 88vh;
   max-height: 88dvh;
   overflow-y: auto;
   padding: var(--s5) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
+  color: var(--text);
   border-radius: 16px 16px 0 0;
-  box-shadow: 0 0 0 100vmax rgba(16, 24, 40, 0.45);
+}
+
+.sheet::backdrop {
+  background: rgba(16, 24, 40, 0.45);
+}
+
+/* The page behind an open form does not scroll. */
+html:has(.sheet[open]) {
+  overflow: hidden;
 }
 
 .sheet h3 {

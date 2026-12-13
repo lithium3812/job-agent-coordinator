@@ -152,12 +152,12 @@ const defaultRoute = () => (own.seeker ? "#/me/availability" : "#/");
 const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSeeker.id}/${tab}`);
 
 function hideScreens() {
+  closeHoldForm();
+  closeDeclineForm();
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
-    "availability-section", "board-section", "hold-form-section", "decline-form-section"]) {
+    "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
   }
-  holdFormSlot = null;
-  declineFormHold = null;
 }
 
 async function route() {
@@ -774,14 +774,14 @@ function openDeclineForm(hold) {
   $("decline-form").reset();
   $("decline-form-error").textContent = "";
   $("decline-form-hold").textContent = holdSummary(hold);
-  $("decline-form-section").classList.remove("hidden");
+  $("decline-form-section").showModal();
   $("decline-reason").focus();
 }
 
+// The forms are modal dialogs. 閉じる, Esc and route changes all close the
+// dialog; its close event (below) clears the form's state.
 function closeDeclineForm() {
-  declineFormHold = null;
-  $("decline-form-section").classList.add("hidden");
-  $("decline-form-error").textContent = "";
+  $("decline-form-section").close();
 }
 
 function openHoldForm(date, slot, seg) {
@@ -792,7 +792,7 @@ function openHoldForm(date, slot, seg) {
   $("hold-date").value = date;
   $("hold-start").value = seg.start;
   $("hold-end").value = defaultHoldEnd(seg.start, seg.end);
-  $("hold-form-section").classList.remove("hidden");
+  $("hold-form-section").showModal();
   $("hold-company").focus();
 }
 
@@ -805,9 +805,7 @@ function defaultHoldEnd(start, limit) {
 }
 
 function closeHoldForm() {
-  holdFormSlot = null;
-  $("hold-form-section").classList.add("hidden");
-  $("hold-form-error").textContent = "";
+  $("hold-form-section").close();
 }
 
 // Client-side checks; the database enforces range, company and overlap again.
@@ -1129,6 +1127,14 @@ $("record-next-at").addEventListener("input", () => $("record-next-at-hint").cla
 
 $("hold-cancel").addEventListener("click", closeHoldForm);
 $("decline-cancel").addEventListener("click", closeDeclineForm);
+$("hold-form-section").addEventListener("close", () => {
+  holdFormSlot = null;
+  $("hold-form-error").textContent = "";
+});
+$("decline-form-section").addEventListener("close", () => {
+  declineFormHold = null;
+  $("decline-form-error").textContent = "";
+});
 
 // The reason is optional; the database trims it, collapses control
 // characters and limits it to 200 characters.

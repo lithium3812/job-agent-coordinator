@@ -108,10 +108,11 @@
       <div id="availability-days" class="day-list"></div>
 
       <!-- Tentative hold (仮押さえ) form: agents only, opened from a free slot.
-           The date is fixed to the slot's day. Bottom sheet on phones,
-           dialog on wider screens. -->
-      <section id="hold-form-section" class="hidden sheet">
-        <h3>仮押さえ（<span id="hold-form-slot"></span>）</h3>
+           The date is fixed to the slot's day. A modal <dialog> (showModal):
+           the page behind it is inert, Esc closes it and focus stays inside.
+           Bottom sheet on phones, centred on wider screens. -->
+      <dialog id="hold-form-section" class="sheet" aria-labelledby="hold-form-title">
+        <h3 id="hold-form-title">仮押さえ（<span id="hold-form-slot"></span>）</h3>
         <form id="hold-form" class="stack" novalidate>
           <div class="field">
             <label for="hold-date">日付</label>
@@ -142,12 +143,12 @@
             <button type="button" id="hold-cancel" class="btn btn-secondary">閉じる</button>
           </div>
         </form>
-      </section>
+      </dialog>
 
       <!-- Decline form: seekers only, opened from お断りする on a held hold.
-           Same sheet pattern as the hold form. The reason is optional. -->
-      <section id="decline-form-section" class="hidden sheet">
-        <h3>仮押さえをお断りする</h3>
+           Same modal sheet as the hold form. The reason is optional. -->
+      <dialog id="decline-form-section" class="sheet" aria-labelledby="decline-form-title">
+        <h3 id="decline-form-title">仮押さえをお断りする</h3>
         <p id="decline-form-hold" class="decline-summary"></p>
         <form id="decline-form" class="stack" novalidate>
           <div class="field">
@@ -161,7 +162,7 @@
             <button type="button" id="decline-cancel" class="btn btn-secondary">閉じる</button>
           </div>
         </form>
-      </section>
+      </dialog>
     </section>
 
     <!-- Board: the table is kept for its semantics; CSS draws each row as
