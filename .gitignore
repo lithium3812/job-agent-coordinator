@@ -4,3 +4,8 @@ web/config.js
 # OS / editor noise
 .DS_Store
 *.swp
+
+# Gemini PR review (CI only)
+.gemini/
+.gemini-review/
+gha-creds-*.json
