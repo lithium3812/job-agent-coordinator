@@ -400,23 +400,40 @@
 
 ## PR の自動レビュー（Gemini）
 
-`.github/workflows/gemini-review.yml` が、PR を開いた・更新した・再オープン
-したときに Gemini で差分をレビューし、結果を PR にコメントする。Muse と
-Claude は同じコメントを見て、妥当な指摘だけをブランチで直す。Gemini の承認
-だけではマージしない。
+`.github/workflows/gemini-review.yml` が、PR を開いたときに Gemini で差分を
+レビューし、結果を PR にコメントする。Muse と Claude は同じコメントを見て、
+妥当な指摘だけをブランチで直す。Gemini の承認だけではマージしない。
+
+- 費用（月額上限 ¥3,000）を抑えるため、自動で走るのは下書きでない PR を
+  開いたときと、下書きから「レビュー可」に変えたとき（まだレビューが無い
+  場合）だけ。push による更新、再オープン、下書き PR、ドキュメント
+  （`*.md`、`docs/`）だけの変更では走らない。修正後にもう一度見てほしい
+  ときは手動実行する。
 
 - 必要なもの：リポジトリ secret `GEMINI_API_KEY`（Google AI Studio の
   API キー）。GitHub の Settings > Secrets and variables > Actions >
   New repository secret で、本人が直接登録する。チャットでは受け渡さない。
   未登録のあいだは、ワークフローは何もせず成功で終わる。
-- Gemini が読むもの：PR のタイトルと説明、差分、`CLAUDE.md`、`README.md`、
-  必要に応じてリポジトリ内のほかのファイル。Gemini には読み取り専用の
-  ツールだけを渡し、GitHub のトークンは渡さない。コメントの投稿は別の
-  ステップが行う。
+- Gemini に渡すもの：差分だけでは目的が分からず的外れな指摘が出るので、
+  背景も一緒に、Gemini API への1回のリクエストにまとめて渡す。
+  1. PR のタイトル・説明・ブランチ名
+  2. そこから参照される Issue（`#5` や `issue-5` のような書き方、最大5件）
+  3. 背景ファイル：`.github/gemini-review/context-files.txt` に並べたファイル
+     （規約・計画・ADR など。この一覧を編集すれば渡すものを足し引きできる）
+  4. 変更されたファイルの変更後の全体（行番号つき）
+  5. 差分
+  大きさには上限がある（差分20万字、背景ファイル1つ4万字・合計15万字、
+  Issue 1つ2万字、変更後ファイル1つ6万字・合計30万字）。超えた分は切り、
+  そのことを Gemini に伝える。Notion は読まないので、レビューに必要な計画は
+  PR の説明にリンクと要点を書く。Gemini がファイルを読み回る方式は入力
+  トークンが膨らんで利用上限に達したのでやめた。GitHub のトークンは
+  Gemini 側に渡さず、コメントの投稿は別のステップが行う。コメントの末尾に
+  使ったトークン数を出す。
 - 既存の PR を後からレビューする：Actions タブの「Gemini PR review」→
   「Run workflow」で PR 番号を入れて実行する。
-- モデルは run-gemini-cli の既定を使う。変える場合はワークフローの
-  `Run Gemini review` に `gemini_model` を足す。
+- モデルは既定で `gemini-4-neon`（Flash では的外れな指摘が多かったため）。
+  変える場合はリポジトリ変数 `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
+  設定する。
 
 ## セットアップ
 
