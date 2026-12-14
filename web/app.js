@@ -1176,7 +1176,7 @@ for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  guarded("join", [submitButton(e.target)], submitNameForm, SENDING);
+  guarded("join", [submitButton(e.target), $("join-cancel")], submitNameForm, SENDING);
 });
 $("join-cancel").addEventListener("click", () => route());
 $("my-name-edit").addEventListener("click", () => {
@@ -1304,7 +1304,7 @@ async function submitHoldForm() {
 
 $("record-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  guarded("record-form", [submitButton(e.target)], submitRecordForm, SENDING);
+  guarded("record-form", [submitButton(e.target), $("form-cancel")], submitRecordForm, SENDING);
 });
 
 async function submitRecordForm() {
