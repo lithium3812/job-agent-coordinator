@@ -805,6 +805,7 @@ async function confirmHold(hold) {
 }
 
 function openDeclineForm(hold) {
+  if ($("decline-form-section").open) return;
   declineFormHold = hold;
   $("decline-form").reset();
   $("decline-form-error").textContent = "";
@@ -820,6 +821,7 @@ function closeDeclineForm() {
 }
 
 function openHoldForm(date, slot, seg) {
+  if ($("hold-form-section").open) return;
   // The page may have stayed open while this free time passed (tab switches
   // no longer redraw it). Redraw instead of opening a form with no valid start.
   const earliest = earliestHoldStart(date);
