@@ -608,6 +608,11 @@ body:has(#login-section:not(.hidden)) .appbar {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* The time stays on one line; the 一部が空き時間外 label may wrap below
+     it on a narrow screen or with large text. */
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-block: 2px;
 }
 
 .hold-agent {
