@@ -154,6 +154,9 @@ const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSee
 function hideScreens() {
   closeHoldForm();
   closeDeclineForm();
+  closeDocs();
+  $("docs-button").classList.add("hidden");
+  $("seeker-docs-button").classList.add("hidden");
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
     "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
@@ -394,6 +397,10 @@ function showDetail(tab) {
     ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
     : "エージェントが記録した進捗です（閲覧のみ）。";
   $("record-form-card").classList.toggle("hidden", !isAgent);
+  // 履歴書類: in the app bar on the seeker's own screen, next to the
+  // seeker's name on an agent's screen.
+  $("docs-button").classList.toggle("hidden", isAgent || !currentSeeker.availability_url);
+  $("seeker-docs-button").classList.toggle("hidden", !isAgent || !currentSeeker.availability_url);
 
   $("tab-nav").classList.remove("hidden");
   for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
@@ -403,6 +410,77 @@ function showDetail(tab) {
   $("board-section").classList.toggle("hidden", tab !== "board");
   if (tab === "availability") loadAvailability();
   else loadRecords();
+}
+
+// --------------------------------------------------------------- documents
+
+// The seeker's PDFs, at fixed names next to the seeker's availability.json.
+// Pilot: one seeker whose files the seeker uploads by hand; the product
+// version needs per-seeker document management.
+const DOCUMENTS = [
+  { file: "resume.pdf", label: "履歴書（PDF）" },
+  { file: "cv.pdf", label: "職務経歴書（PDF）" },
+];
+let docsRequest = 0;
+
+// Resolved against the page too, so a relative availability_url works as it
+// does for fetch().
+function documentUrl(seeker, file) {
+  try {
+    return new URL(file, new URL(seeker.availability_url, window.location.href)).href;
+  } catch {
+    return null;
+  }
+}
+
+// The query string gets past the GitHub Pages CDN cache (max-age=600), as for
+// availability.json; the same URL is used for the check and the download.
+const bustCache = (url) => url + (url.includes("?") ? "&" : "?") + "t=" + Date.now();
+
+// "found" / "missing" (404) / "error" (anything else: offline, 5xx).
+async function documentStatus(url) {
+  try {
+    const res = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (res.ok) return "found";
+    if (res.status === 404) return "missing";
+    console.error("document check failed", url, res.status);
+    return "error";
+  } catch (err) {
+    console.error("document check failed", url, err);
+    return "error";
+  }
+}
+
+async function openDocs() {
+  if ($("docs-dialog").open || !currentSeeker?.availability_url) return;
+  const request = ++docsRequest;
+  const seeker = currentSeeker;
+  $("docs-title").textContent = view === "agent" ? `${seekerLabel(seeker)}の履歴書類` : "あなたの履歴書類";
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "読み込み中…";
+  $("docs-dialog").showModal();
+  const docs = DOCUMENTS
+    .map((d) => ({ ...d, url: documentUrl(seeker, d.file) }))
+    .filter((d) => d.url)
+    .map((d) => ({ ...d, url: bustCache(d.url) }));
+  const statuses = await Promise.all(docs.map((d) => documentStatus(d.url)));
+  if (request !== docsRequest || !$("docs-dialog").open) return;
+  const available = docs.filter((_, i) => statuses[i] === "found");
+  $("docs-message").textContent =
+    statuses.includes("error") ? "履歴書類を読み込めませんでした。時間をおいて再度お試しください。" :
+    available.length ? "" : "履歴書類はまだ登録されていません。";
+  for (const d of available) {
+    const a = document.createElement("a");
+    a.className = "btn btn-secondary btn-block";
+    a.href = d.url;
+    a.download = d.file;
+    a.textContent = d.label;
+    $("docs-list").appendChild(a);
+  }
+}
+
+function closeDocs() {
+  $("docs-dialog").close();
 }
 
 // ------------------------------------------------------------ availability
@@ -1163,6 +1241,27 @@ $("logout-button").addEventListener("click", async () => {
   history.replaceState(null, "", window.location.pathname + window.location.search);
   await refreshSession();
 });
+
+$("docs-button").addEventListener("click", openDocs);
+$("seeker-docs-button").addEventListener("click", openDocs);
+$("docs-close").addEventListener("click", closeDocs);
+$("docs-dialog").addEventListener("close", () => {
+  docsRequest++;
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "";
+});
+
+// The app bar has two rows and grows when its text or buttons wrap on a
+// narrow screen. The tabs stick just below it, so keep --appbar-h equal to
+// the bar's real height. Without ResizeObserver the CSS default stays.
+if (typeof ResizeObserver === "function") {
+  const appbar = document.querySelector(".appbar");
+  new ResizeObserver(() => {
+    if (appbar.offsetHeight > 0) {
+      document.documentElement.style.setProperty("--appbar-h", `${appbar.offsetHeight}px`);
+    }
+  }).observe(appbar);
+}
 
 $("view-switch").addEventListener("click", () => {
   location.hash = view === "agent" ? "#/me/availability" : "#/";

@@ -44,7 +44,10 @@
 
   --font: system-ui, -apple-system, "Segoe UI", "Hiragino Sans",
     "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif;
-  --appbar-h: 56px;
+  /* --appbar-h is the whole app bar's height, updated by app.js when the
+     bar grows to two rows; the tabs stick just below it. */
+  --appbar-h: 96px;
+  --appbar-row-h: 52px;
 }
 
 /* ------------------------------------------------------------------ base */
@@ -121,21 +124,28 @@ body:has(#login-section:not(.hidden)) .appbar {
   display: none;
 }
 
+/* Two rows: title and ログアウト first, then who is signed in with 書類 and
+   the view switch. Nothing is cut short; text wraps instead. */
 .appbar-inner {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
+  column-gap: var(--s3);
   max-width: 720px;
-  min-height: var(--appbar-h);
+  min-height: var(--appbar-row-h);
   margin: 0 auto;
   padding: 0 var(--s4);
 }
 
 .appbar-title {
+  grid-column: 1;
+  grid-row: 1;
   font-weight: 700;
   font-size: 0.95rem;
-  white-space: nowrap;
+  line-height: 1.3;
+  min-height: var(--appbar-row-h);
+  display: flex;
+  align-items: center;
 }
 
 .container {
@@ -412,56 +422,67 @@ body:has(#login-section:not(.hidden)) .appbar {
   margin-top: var(--s5);
 }
 
-/* Session (inside the app bar) */
+/* Session (inside the app bar). The section only groups the signed-in
+   parts so they can be hidden together; its children sit in the app bar's
+   grid. */
 .session {
+  display: contents;
+}
+
+.session-logout {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.session-bar {
+  grid-column: 1 / -1;
+  grid-row: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s2);
-  min-width: 0;
+  justify-content: space-between;
+  column-gap: var(--s3);
+  padding-bottom: var(--s1);
 }
 
-.session-user {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 0.85rem;
-  overflow-wrap: normal;
-}
-
-/* Who is signed in, as what (app bar) */
+/* Who is signed in, as what */
 .session-who {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s2);
   min-width: 0;
+  padding: var(--s1) 0;
   line-height: 1.3;
 }
 
 .session-role {
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-size: 0.75rem;
   font-weight: 700;
   color: var(--text);
-  white-space: nowrap;
-  overflow-wrap: normal;
 }
 
-/* Narrow app bar: the title and the "who" block give way before the
-   buttons do. */
-.appbar-title {
-  flex: 0 3 auto;
-  min-width: 3em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session > .btn-link {
-  flex: 0 0 auto;
+.session-user {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 .session-role:empty {
+  display: none;
+}
+
+.session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-left: auto;
+}
+
+/* No button to show (an agent's seeker list): no empty space either. */
+.session-actions:not(:has(> :not(.hidden))) {
   display: none;
 }
 
@@ -554,8 +575,28 @@ body:has(#login-section:not(.hidden)) .appbar {
   text-decoration: underline;
 }
 
+/* Seeker name with the 履歴書類 button to its right; a long name wraps and
+   the button follows it onto the next line. */
+.detail-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
 .detail-title {
+  min-width: 0;
   font-size: 1.35rem;
+  overflow-wrap: anywhere;
+}
+
+/* 履歴書類: a real button (border, 44px tall), next to the seeker's name or
+   in the app bar on the seeker's own screen. */
+.btn-docs {
+  flex: 0 0 auto;
+  padding: 0 var(--s3);
+  font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 /* Legend: own holds vs. other agents' busy blocks */
@@ -889,6 +930,22 @@ html:has(.sheet[open]) {
 
 .sheet .actions .btn-secondary {
   flex: 1 1 100%;
+}
+
+/* Documents sheet: one full-width download button per file. */
+.docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-bottom: var(--s4);
+}
+
+.docs-list:empty {
+  display: none;
+}
+
+#docs-message {
+  margin: 0 0 var(--s4);
 }
 
 /* Board: the table stays in the DOM; each row is drawn as a card. */
