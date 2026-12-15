@@ -891,6 +891,22 @@ html:has(.sheet[open]) {
   flex: 1 1 100%;
 }
 
+/* Documents sheet: one full-width download button per file. */
+.docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-bottom: var(--s4);
+}
+
+.docs-list:empty {
+  display: none;
+}
+
+.sheet .notice {
+  margin: 0 0 var(--s4);
+}
+
 /* Board: the table stays in the DOM; each row is drawn as a card. */
 .records {
   display: block;

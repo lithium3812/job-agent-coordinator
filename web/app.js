@@ -154,6 +154,8 @@ const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSee
 function hideScreens() {
   closeHoldForm();
   closeDeclineForm();
+  closeDocs();
+  $("docs-button").classList.add("hidden");
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
     "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
@@ -394,6 +396,7 @@ function showDetail(tab) {
     ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
     : "エージェントが記録した進捗です（閲覧のみ）。";
   $("record-form-card").classList.toggle("hidden", !isAgent);
+  $("docs-button").classList.toggle("hidden", !currentSeeker.availability_url);
 
   $("tab-nav").classList.remove("hidden");
   for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
@@ -403,6 +406,64 @@ function showDetail(tab) {
   $("board-section").classList.toggle("hidden", tab !== "board");
   if (tab === "availability") loadAvailability();
   else loadRecords();
+}
+
+// --------------------------------------------------------------- documents
+
+// The seeker's PDFs, at fixed names next to the seeker's availability.json.
+// Pilot: one seeker whose files the seeker uploads by hand; the product
+// version needs per-seeker document management.
+const DOCUMENTS = [
+  { file: "resume.pdf", label: "履歴書（PDF）" },
+  { file: "cv.pdf", label: "職務経歴書（PDF）" },
+];
+let docsRequest = 0;
+
+function documentUrl(seeker, file) {
+  try {
+    return new URL(file, seeker.availability_url).href;
+  } catch {
+    return null;
+  }
+}
+
+// A link is listed only when its file is there: a HEAD request per file
+// (no-store and a query string, as for availability.json, to get past the
+// GitHub Pages CDN cache).
+async function documentExists(url) {
+  try {
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { method: "HEAD", cache: "no-store" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function openDocs() {
+  if ($("docs-dialog").open || !currentSeeker?.availability_url) return;
+  const request = ++docsRequest;
+  const seeker = currentSeeker;
+  $("docs-title").textContent = view === "agent" ? `${seekerLabel(seeker)}の書類` : "あなたの書類";
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "読み込み中…";
+  $("docs-dialog").showModal();
+  const docs = DOCUMENTS.map((d) => ({ ...d, url: documentUrl(seeker, d.file) })).filter((d) => d.url);
+  const found = await Promise.all(docs.map((d) => documentExists(d.url)));
+  if (request !== docsRequest || !$("docs-dialog").open) return;
+  const available = docs.filter((_, i) => found[i]);
+  $("docs-message").textContent = available.length ? "" : "書類はまだ登録されていません。";
+  for (const d of available) {
+    const a = document.createElement("a");
+    a.className = "btn btn-secondary btn-block";
+    a.href = d.url;
+    a.download = d.file;
+    a.textContent = d.label;
+    $("docs-list").appendChild(a);
+  }
+}
+
+function closeDocs() {
+  $("docs-dialog").close();
 }
 
 // ------------------------------------------------------------ availability
@@ -1162,6 +1223,14 @@ $("logout-button").addEventListener("click", async () => {
   currentSeeker = null;
   history.replaceState(null, "", window.location.pathname + window.location.search);
   await refreshSession();
+});
+
+$("docs-button").addEventListener("click", openDocs);
+$("docs-close").addEventListener("click", closeDocs);
+$("docs-dialog").addEventListener("close", () => {
+  docsRequest++;
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "";
 });
 
 $("view-switch").addEventListener("click", () => {
