@@ -419,23 +419,31 @@ const DOCUMENTS = [
 ];
 let docsRequest = 0;
 
+// Resolved against the page too, so a relative availability_url works as it
+// does for fetch().
 function documentUrl(seeker, file) {
   try {
-    return new URL(file, seeker.availability_url).href;
+    return new URL(file, new URL(seeker.availability_url, window.location.href)).href;
   } catch {
     return null;
   }
 }
 
-// A link is listed only when its file is there: a HEAD request per file
-// (no-store and a query string, as for availability.json, to get past the
-// GitHub Pages CDN cache).
-async function documentExists(url) {
+// The query string gets past the GitHub Pages CDN cache (max-age=600), as for
+// availability.json; the same URL is used for the check and the download.
+const bustCache = (url) => url + (url.includes("?") ? "&" : "?") + "t=" + Date.now();
+
+// "found" / "missing" (404) / "error" (anything else: offline, 5xx).
+async function documentStatus(url) {
   try {
-    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { method: "HEAD", cache: "no-store" });
-    return res.ok;
-  } catch {
-    return false;
+    const res = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (res.ok) return "found";
+    if (res.status === 404) return "missing";
+    console.error("document check failed", url, res.status);
+    return "error";
+  } catch (err) {
+    console.error("document check failed", url, err);
+    return "error";
   }
 }
 
@@ -447,11 +455,16 @@ async function openDocs() {
   $("docs-list").innerHTML = "";
   $("docs-message").textContent = "読み込み中…";
   $("docs-dialog").showModal();
-  const docs = DOCUMENTS.map((d) => ({ ...d, url: documentUrl(seeker, d.file) })).filter((d) => d.url);
-  const found = await Promise.all(docs.map((d) => documentExists(d.url)));
+  const docs = DOCUMENTS
+    .map((d) => ({ ...d, url: documentUrl(seeker, d.file) }))
+    .filter((d) => d.url)
+    .map((d) => ({ ...d, url: bustCache(d.url) }));
+  const statuses = await Promise.all(docs.map((d) => documentStatus(d.url)));
   if (request !== docsRequest || !$("docs-dialog").open) return;
-  const available = docs.filter((_, i) => found[i]);
-  $("docs-message").textContent = available.length ? "" : "書類はまだ登録されていません。";
+  const available = docs.filter((_, i) => statuses[i] === "found");
+  $("docs-message").textContent =
+    statuses.includes("error") ? "書類を読み込めませんでした。時間をおいて再度お試しください。" :
+    available.length ? "" : "書類はまだ登録されていません。";
   for (const d of available) {
     const a = document.createElement("a");
     a.className = "btn btn-secondary btn-block";

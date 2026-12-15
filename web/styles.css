@@ -461,6 +461,19 @@ body:has(#login-section:not(.hidden)) .appbar {
   flex: 0 0 auto;
 }
 
+/* Phones: a user who is both seeker and agent gets three buttons (書類,
+   view switch, ログアウト). Below 420px the title may shrink away entirely
+   and the buttons sit closer, so the bar does not overflow at 375px. */
+@media (max-width: 419px) {
+  .appbar-title {
+    min-width: 0;
+  }
+
+  .session {
+    gap: var(--s1);
+  }
+}
+
 .session-role:empty {
   display: none;
 }
@@ -903,7 +916,7 @@ html:has(.sheet[open]) {
   display: none;
 }
 
-.sheet .notice {
+#docs-message {
   margin: 0 0 var(--s4);
 }
 
