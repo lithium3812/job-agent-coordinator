@@ -575,8 +575,28 @@ body:has(#login-section:not(.hidden)) .appbar {
   text-decoration: underline;
 }
 
+/* Seeker name with the 履歴書類 button to its right; a long name wraps and
+   the button follows it onto the next line. */
+.detail-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
 .detail-title {
+  min-width: 0;
   font-size: 1.35rem;
+  overflow-wrap: anywhere;
+}
+
+/* 履歴書類: a real button (border, 44px tall), next to the seeker's name or
+   in the app bar on the seeker's own screen. */
+.btn-docs {
+  flex: 0 0 auto;
+  padding: 0 var(--s3);
+  font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 /* Legend: own holds vs. other agents' busy blocks */

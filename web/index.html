@@ -13,9 +13,11 @@
     <div class="appbar-inner">
       <div class="appbar-title">空き時間共有（パイロット）</div>
       <!-- Signed-in header: who is signed in, as what. The view switch is
-           shown only to a user who is both a seeker and an agent.
+           shown only to a user who is both a seeker and an agent. The
+           履歴書類 button here is the seeker's own (seeker screen only);
+           an agent finds it next to the seeker's name instead.
            Layout: the title and ログアウト share the first row; who is
-           signed in, 書類 and the view switch sit on the second row, and
+           signed in, 履歴書類 and the view switch sit on the second row, and
            the buttons move below the text when the screen is narrow. -->
       <section id="session-section" class="hidden session">
         <button id="logout-button" type="button" class="btn-link session-logout">ログアウト</button>
@@ -25,7 +27,7 @@
             <span id="current-user" class="session-user"></span>
           </span>
           <span class="session-actions">
-            <button id="docs-button" type="button" class="hidden btn-link" aria-haspopup="dialog">書類</button>
+            <button id="docs-button" type="button" class="hidden btn btn-secondary btn-docs" aria-haspopup="dialog">履歴書類</button>
             <button id="view-switch" type="button" class="hidden btn-link"></button>
           </span>
         </div>
@@ -88,10 +90,15 @@
       </p>
     </section>
 
-    <!-- Detail header: seeker name; back link for agents only. -->
+    <!-- Detail header: seeker name; back link for agents only. The
+         履歴書類 button sits next to the name, so it reads as this
+         seeker's documents, not the agent's. -->
     <div id="detail-head" class="hidden detail-head">
       <a id="back-link" class="back-link" href="#/">← 求職者一覧</a>
-      <h1 id="detail-title" class="detail-title"></h1>
+      <div class="detail-title-row">
+        <h1 id="detail-title" class="detail-title"></h1>
+        <button id="seeker-docs-button" type="button" class="hidden btn btn-secondary btn-docs" aria-haspopup="dialog">履歴書類</button>
+      </div>
     </div>
 
     <!-- Tabs. Switching changes the URL hash only; no reload. -->
@@ -244,13 +251,14 @@
       </div>
     </section>
 
-    <!-- Documents (書類): the seeker's resume and CV, opened from 書類 in the
-         app bar while a seeker's page is shown. The PDFs sit next to the
+    <!-- Documents (履歴書類): the seeker's resume and CV, opened from the
+         履歴書類 button (app bar on the seeker's own screen, next to the
+         seeker's name on an agent's screen). The PDFs sit next to the
          seeker's availability.json (pilot: one seeker; per-seeker document
          management is left to the product version). Same modal sheet as the
          hold form. -->
     <dialog id="docs-dialog" class="sheet" aria-labelledby="docs-title">
-      <h3 id="docs-title">書類</h3>
+      <h3 id="docs-title">履歴書類</h3>
       <p id="docs-message" class="notice" role="status"></p>
       <div id="docs-list" class="docs-list"></div>
       <div class="actions">

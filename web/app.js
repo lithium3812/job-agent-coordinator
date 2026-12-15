@@ -156,6 +156,7 @@ function hideScreens() {
   closeDeclineForm();
   closeDocs();
   $("docs-button").classList.add("hidden");
+  $("seeker-docs-button").classList.add("hidden");
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
     "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
@@ -396,7 +397,10 @@ function showDetail(tab) {
     ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
     : "エージェントが記録した進捗です（閲覧のみ）。";
   $("record-form-card").classList.toggle("hidden", !isAgent);
-  $("docs-button").classList.toggle("hidden", !currentSeeker.availability_url);
+  // 履歴書類: in the app bar on the seeker's own screen, next to the
+  // seeker's name on an agent's screen.
+  $("docs-button").classList.toggle("hidden", isAgent || !currentSeeker.availability_url);
+  $("seeker-docs-button").classList.toggle("hidden", !isAgent || !currentSeeker.availability_url);
 
   $("tab-nav").classList.remove("hidden");
   for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
@@ -451,7 +455,7 @@ async function openDocs() {
   if ($("docs-dialog").open || !currentSeeker?.availability_url) return;
   const request = ++docsRequest;
   const seeker = currentSeeker;
-  $("docs-title").textContent = view === "agent" ? `${seekerLabel(seeker)}の書類` : "あなたの書類";
+  $("docs-title").textContent = view === "agent" ? `${seekerLabel(seeker)}の履歴書類` : "あなたの履歴書類";
   $("docs-list").innerHTML = "";
   $("docs-message").textContent = "読み込み中…";
   $("docs-dialog").showModal();
@@ -463,8 +467,8 @@ async function openDocs() {
   if (request !== docsRequest || !$("docs-dialog").open) return;
   const available = docs.filter((_, i) => statuses[i] === "found");
   $("docs-message").textContent =
-    statuses.includes("error") ? "書類を読み込めませんでした。時間をおいて再度お試しください。" :
-    available.length ? "" : "書類はまだ登録されていません。";
+    statuses.includes("error") ? "履歴書類を読み込めませんでした。時間をおいて再度お試しください。" :
+    available.length ? "" : "履歴書類はまだ登録されていません。";
   for (const d of available) {
     const a = document.createElement("a");
     a.className = "btn btn-secondary btn-block";
@@ -1239,6 +1243,7 @@ $("logout-button").addEventListener("click", async () => {
 });
 
 $("docs-button").addEventListener("click", openDocs);
+$("seeker-docs-button").addEventListener("click", openDocs);
 $("docs-close").addEventListener("click", closeDocs);
 $("docs-dialog").addEventListener("close", () => {
   docsRequest++;
