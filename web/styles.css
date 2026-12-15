@@ -181,12 +181,18 @@ body:has(#login-section:not(.hidden)) .appbar {
   transition: background-color 0.15s, border-color 0.15s;
 }
 
+/* Disabled while a request is being sent (guarded in app.js). */
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .btn-primary {
   background: var(--accent);
   color: #fff;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--accent-strong);
 }
 
@@ -196,7 +202,7 @@ body:has(#login-section:not(.hidden)) .appbar {
   color: var(--text);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   background: var(--bg);
 }
 
@@ -602,6 +608,11 @@ body:has(#login-section:not(.hidden)) .appbar {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* The time stays on one line; the 一部が空き時間外 label may wrap below
+     it on a narrow screen or with large text. */
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-block: 2px;
 }
 
 .hold-agent {
@@ -693,6 +704,13 @@ button.avail-slot:hover {
   background: #dde7fb;
 }
 
+/* Free time that has already passed: shown, but not offered. */
+.avail-slot.is-past {
+  background: var(--declined-bg);
+  color: var(--muted);
+  font-weight: 400;
+}
+
 /* Holds: amber, full width, clearly not free time. */
 .hold-chip {
   display: flex;
@@ -723,6 +741,24 @@ button.avail-slot:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* Hold or busy block only partly inside the free time. Keeps the chip's
+   own status colour (colour means status); a white pill in that colour.
+   Not dashed: a dashed border means 予定あり. */
+.partial-label {
+  display: inline-block;
+  padding: 0 var(--s2);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.busy-chip .partial-label {
+  margin-left: var(--s1);
+}
+
 .hold-company {
   font-weight: 600;
 }
@@ -750,7 +786,7 @@ button.avail-slot:hover {
   color: var(--hold-text);
 }
 
-.hold-chip .btn-small:hover {
+.hold-chip .btn-small:hover:not(:disabled) {
   background: #fdebc8;
 }
 
@@ -760,7 +796,7 @@ button.avail-slot:hover {
   color: #fff;
 }
 
-.hold-chip .btn-small.btn-confirm:hover {
+.hold-chip .btn-small.btn-confirm:hover:not(:disabled) {
   background: var(--confirmed-text);
 }
 
@@ -778,7 +814,7 @@ button.avail-slot:hover {
   color: var(--confirmed-text);
 }
 
-.hold-chip.is-confirmed .btn-small:hover {
+.hold-chip.is-confirmed .btn-small:hover:not(:disabled) {
   background: #d6efdf;
 }
 
@@ -811,21 +847,35 @@ button.avail-slot:hover {
   font-weight: 600;
 }
 
-/* Hold form: bottom sheet on phones, centred dialog on wider screens.
-   The backdrop is a large spread shadow, so no extra markup is needed. */
+/* Hold / decline forms: modal <dialog>, bottom sheet on phones, centred on
+   wider screens. The browser's ::backdrop covers the page and takes the
+   clicks; the user agent's dialog box styles are reset here. */
 .sheet {
   position: fixed;
+  top: auto;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 50;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  border: 0;
   max-height: 88vh;
   max-height: 88dvh;
   overflow-y: auto;
   padding: var(--s5) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
+  color: var(--text);
   border-radius: 16px 16px 0 0;
-  box-shadow: 0 0 0 100vmax rgba(16, 24, 40, 0.45);
+}
+
+.sheet::backdrop {
+  background: rgba(16, 24, 40, 0.45);
+}
+
+/* The page behind an open form does not scroll. */
+html:has(.sheet[open]) {
+  overflow: hidden;
 }
 
 .sheet h3 {
