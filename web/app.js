@@ -1246,6 +1246,18 @@ $("docs-dialog").addEventListener("close", () => {
   $("docs-message").textContent = "";
 });
 
+// The app bar has two rows and grows when its text or buttons wrap on a
+// narrow screen. The tabs stick just below it, so keep --appbar-h equal to
+// the bar's real height. Without ResizeObserver the CSS default stays.
+if (typeof ResizeObserver === "function") {
+  const appbar = document.querySelector(".appbar");
+  new ResizeObserver(() => {
+    if (appbar.offsetHeight > 0) {
+      document.documentElement.style.setProperty("--appbar-h", `${appbar.offsetHeight}px`);
+    }
+  }).observe(appbar);
+}
+
 $("view-switch").addEventListener("click", () => {
   location.hash = view === "agent" ? "#/me/availability" : "#/";
 });

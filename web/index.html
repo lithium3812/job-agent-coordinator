@@ -13,15 +13,22 @@
     <div class="appbar-inner">
       <div class="appbar-title">空き時間共有（パイロット）</div>
       <!-- Signed-in header: who is signed in, as what. The view switch is
-           shown only to a user who is both a seeker and an agent. -->
+           shown only to a user who is both a seeker and an agent.
+           Layout: the title and ログアウト share the first row; who is
+           signed in, 書類 and the view switch sit on the second row, and
+           the buttons move below the text when the screen is narrow. -->
       <section id="session-section" class="hidden session">
-        <span class="session-who">
-          <span id="current-role" class="session-role"></span>
-          <span id="current-user" class="session-user"></span>
-        </span>
-        <button id="docs-button" type="button" class="hidden btn-link" aria-haspopup="dialog">書類</button>
-        <button id="view-switch" type="button" class="hidden btn-link"></button>
-        <button id="logout-button" type="button" class="btn-link">ログアウト</button>
+        <button id="logout-button" type="button" class="btn-link session-logout">ログアウト</button>
+        <div class="session-bar">
+          <span class="session-who">
+            <span id="current-role" class="session-role"></span>
+            <span id="current-user" class="session-user"></span>
+          </span>
+          <span class="session-actions">
+            <button id="docs-button" type="button" class="hidden btn-link" aria-haspopup="dialog">書類</button>
+            <button id="view-switch" type="button" class="hidden btn-link"></button>
+          </span>
+        </div>
       </section>
     </div>
   </header>
