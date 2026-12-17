@@ -14,6 +14,8 @@
       <div class="appbar-title">空き時間共有（パイロット）</div>
       <!-- Signed-in header: who is signed in, as what. The view switch is
            shown only to a user who is both a seeker and an agent. The
+           エージェントの見え方 button (seeker screen, only when
+           SS_CONFIG.agentPreview is true) opens the read-only agent preview. The
            履歴書類 button here is the seeker's own (seeker screen only);
            an agent finds it next to the seeker's name instead.
            Layout: the title and ログアウト share the first row; who is
@@ -29,6 +31,7 @@
           <span class="session-actions">
             <button id="docs-button" type="button" class="hidden btn btn-secondary btn-docs" aria-haspopup="dialog">履歴書類</button>
             <button id="view-switch" type="button" class="hidden btn-link"></button>
+            <button id="preview-button" type="button" class="hidden btn-link">エージェントの見え方</button>
           </span>
         </div>
       </section>
@@ -268,7 +271,7 @@
   </main>
 
   <script src="supabase.js?v=1"></script>
-  <script src="config.js?v=2"></script>
-  <script src="app.js?v=12"></script>
+  <script src="config.js?v=3"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

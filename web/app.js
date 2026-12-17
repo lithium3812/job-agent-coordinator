@@ -23,6 +23,12 @@ if (!supabaseUrl || !supabaseAnonKey) {
 // script is a SyntaxError that stops the whole file from running.
 const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
 
+// Development aid (pilot only): the seeker can open a read-only view of what
+// one connected agent sees, without signing in as that agent. Shown only
+// when config.js sets agentPreview: true; off by default and never meant for
+// the product version.
+const AGENT_PREVIEW_ENABLED = window.SS_CONFIG.agentPreview === true;
+
 const $ = (id) => document.getElementById(id);
 const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"];
 const TABS = ["availability", "board"];
@@ -210,6 +216,7 @@ function renderAppbar() {
   const both = Boolean(own.seeker && own.agent);
   $("view-switch").classList.toggle("hidden", !both || !view);
   $("view-switch").textContent = view === "agent" ? "求職者として表示" : "エージェントとして表示";
+  $("preview-button").classList.toggle("hidden", !(AGENT_PREVIEW_ENABLED && own.seeker && view === "seeker"));
 }
 
 // ------------------------------------------------------- join / agent name
@@ -1265,6 +1272,9 @@ if (typeof ResizeObserver === "function") {
 
 $("view-switch").addEventListener("click", () => {
   location.hash = view === "agent" ? "#/me/availability" : "#/";
+});
+$("preview-button").addEventListener("click", () => {
+  location.hash = "#/preview";
 });
 
 for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
