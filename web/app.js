@@ -29,6 +29,15 @@ const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseAnonKey
 // the product version.
 const AGENT_PREVIEW_ENABLED = window.SS_CONFIG.agentPreview === true;
 
+// The preview is read-only. Besides hiding every action, each function that
+// writes (or opens a form that writes) starts with this check, so nothing
+// is sent while the preview is shown even if a control were reached.
+function blockedInPreview(action) {
+  if (!preview) return false;
+  console.warn("agent preview is read-only; blocked:", action);
+  return true;
+}
+
 const $ = (id) => document.getElementById(id);
 const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"];
 const TABS = ["availability", "board"];
@@ -328,6 +337,7 @@ function showNameForm(mode) {
 }
 
 async function submitNameForm() {
+  if (blockedInPreview("submitNameForm")) return;
   const name = $("join-name").value.trim();
   if (!name) {
     $("join-message").textContent = "お名前を入力してください。";
@@ -502,7 +512,7 @@ function showDetail(tab) {
   $("board-lead").textContent = isAgent
     ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
     : "エージェントが記録した進捗です（閲覧のみ）。";
-  $("record-form-card").classList.toggle("hidden", !isAgent);
+  $("record-form-card").classList.toggle("hidden", !isAgent || Boolean(preview));
   // 履歴書類: in the app bar on the seeker's own screen, next to the
   // seeker's name on an agent's screen.
   $("docs-button").classList.toggle("hidden", isAgent || !currentSeeker.availability_url);
@@ -884,7 +894,7 @@ function renderDeclined(container) {
 function freeChip(date, slot, seg) {
   const text = `${seg.start}–${seg.end}`;
   const past = earliestHoldStart(date) >= toMinutes(seg.end);
-  if (view !== "agent" || past) {
+  if (view !== "agent" || past || preview) {
     const chip = document.createElement("span");
     chip.className = "avail-slot" + (past ? " is-past" : "");
     chip.textContent = text;
@@ -960,7 +970,7 @@ function holdChip(hold, partial = false) {
     button("お断りする", "", () => openDeclineForm(hold));
   } else if (view === "seeker" && status === "confirmed") {
     button("解除", "", send(() => deleteHold(hold, "解除")));
-  } else if (view === "agent" && status === "held" && hold.agent_id === currentUser?.id) {
+  } else if (view === "agent" && !preview && status === "held" && hold.agent_id === currentUser?.id) {
     button("取消", "", send(() => deleteHold(hold, "取消")));
   }
   if (buttons.length > 0) {
@@ -977,6 +987,7 @@ const holdSummary = (hold) => `${formatDayHeading(hold.date)} ${hold.start}–${
 // Seeker: 解除 (confirmed holds only; the agent is emailed by the
 // database). Agent: 取消 (own held holds; no mail).
 async function deleteHold(hold, verb) {
+  if (blockedInPreview("deleteHold")) return;
   const question = hold.status === "confirmed"
     ? `${holdSummary(hold)} の確定済みの仮押さえを解除しますか？エージェントにメールで通知されます。`
     : `${holdSummary(hold)} の仮押さえを${verb}しますか？`;
@@ -998,6 +1009,7 @@ async function deleteHold(hold, verb) {
 // Seeker answers a held hold. Errors (expired, already answered, ...) get
 // one fixed message; the database text is never shown.
 async function respondToHold(hold, decision, reason) {
+  if (blockedInPreview("respondToHold")) return false;
   const { error } = await supabaseClient.rpc("respond_to_hold", {
     p_hold_id: hold.id,
     p_decision: decision,
@@ -1010,6 +1022,7 @@ async function respondToHold(hold, decision, reason) {
 const RESPOND_FAILED = "回答できませんでした。期限切れか、すでに回答済みの可能性があります。最新の状態を表示しました。";
 
 async function confirmHold(hold) {
+  if (blockedInPreview("confirmHold")) return;
   if (!window.confirm(`${holdSummary(hold)} の仮押さえを確定しますか？エージェントにメールで通知されます。`)) return;
   const ok = await respondToHold(hold, "confirmed");
   await loadAvailability();
@@ -1019,6 +1032,7 @@ async function confirmHold(hold) {
 }
 
 function openDeclineForm(hold) {
+  if (blockedInPreview("openDeclineForm")) return;
   if ($("decline-form-section").open) return;
   declineFormHold = hold;
   $("decline-form").reset();
@@ -1035,6 +1049,7 @@ function closeDeclineForm() {
 }
 
 function openHoldForm(date, slot, seg) {
+  if (blockedInPreview("openHoldForm")) return;
   if ($("hold-form-section").open) return;
   // The page may have stayed open while this free time passed (tab switches
   // no longer redraw it). Redraw instead of opening a form with no valid start.
@@ -1241,8 +1256,8 @@ async function loadRecords() {
     tr.className = "empty-row";
     const td = document.createElement("td");
     td.colSpan = 5;
-    td.textContent = isAgent
-      ? "まだ記録がありません。下のフォームから追加できます。"
+    td.textContent = preview ? "まだ記録がありません。"
+      : isAgent ? "まだ記録がありません。下のフォームから追加できます。"
       : "エージェントが記録すると、ここに表示されます。";
     tr.appendChild(td);
     body.appendChild(tr);
@@ -1267,7 +1282,7 @@ async function loadRecords() {
     }
     const td = document.createElement("td");
     td.className = "rec-actions";
-    if (isAgent) {
+    if (isAgent && !preview) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-small btn-secondary";
@@ -1322,6 +1337,7 @@ function validateRecord(stage, status, nextAt) {
 }
 
 function fillForm(r) {
+  if (blockedInPreview("fillForm")) return;
   $("record-id").value = r.id;
   $("record-company").value = r.company;
   $("record-role").value = r.role ?? "";
@@ -1472,6 +1488,7 @@ $("decline-form").addEventListener("submit", (e) => {
 });
 
 async function submitDecline(hold) {
+  if (blockedInPreview("submitDecline")) return;
   const reason = $("decline-reason").value.replace(/\s+/g, " ").trim();
   if (reason.length > 200) {
     $("decline-form-error").textContent = "理由は200字以内で入力してください。";
@@ -1502,6 +1519,7 @@ $("hold-form").addEventListener("submit", (e) => {
 });
 
 async function submitHoldForm() {
+  if (blockedInPreview("submitHoldForm")) return;
   const slot = holdFormSlot;
   if (!slot) return;
   const start = $("hold-start").value.slice(0, 5);
@@ -1552,6 +1570,7 @@ $("record-form").addEventListener("submit", (e) => {
 });
 
 async function submitRecordForm() {
+  if (blockedInPreview("submitRecordForm")) return;
   if (view !== "agent" || !currentSeeker) {
     $("record-form-message").textContent = "求職者を選び直してください。";
     location.hash = "#/";
