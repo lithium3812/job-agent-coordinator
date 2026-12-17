@@ -636,22 +636,34 @@ async function loadAvailability() {
 
 // Filtered explicitly by seeker (and, for agents, by owner). RLS stays the
 // enforcement: an agent can only read its own holds in detail anyway.
+// Agent preview: the seeker reads all of the seeker's holds (as on the
+// seeker screen) and splitForPreview reproduces the chosen agent's view.
 async function fetchHolds(seekerId) {
   const isAgent = view === "agent";
+  const previewAgentId = preview?.agentId ?? null;
+  const realAgent = isAgent && !previewAgentId;
   try {
     let q = supabaseClient
       .from("holds")
       .select("id, seeker_id, agent_id, date, start_time, end_time, company, memo, expires_at, status, responded_at, decline_reason")
       .eq("seeker_id", seekerId)
       .or(holdsVisibleFilter());
-    if (isAgent) q = q.eq("agent_id", currentUser.id);
+    if (realAgent) q = q.eq("agent_id", currentUser.id);
     q = q.order("date").order("start_time");
-    const busyQ = isAgent
+    const busyQ = realAgent
       ? supabaseClient.rpc("seeker_busy_blocks", { target_seeker: seekerId })
       : Promise.resolve({ data: [], error: null });
     const namesQ = isAgent ? Promise.resolve() : loadAgentNames();
     const [h, b] = await Promise.all([q, busyQ, namesQ]);
     if (h.error || b.error) console.error("holds", h.error, b.error);
+    if (previewAgentId) {
+      const split = splitForPreview(h.data ?? [], previewAgentId);
+      return {
+        holds: split.own.map(normalizeHold),
+        busy: split.busy.map(normalizeBusy),
+        error: Boolean(h.error),
+      };
+    }
     return {
       holds: (h.data ?? []).map(normalizeHold),
       busy: (b.data ?? []).map(normalizeBusy),
@@ -661,6 +673,24 @@ async function fetchHolds(seekerId) {
     console.error("holds", err);
     return { holds: [], busy: [], error: true };
   }
+}
+
+// Agent preview: what the agent agentId would receive, from the seeker's
+// rows (already limited by holdsVisibleFilter).
+//   own:  the agent's own holds with details, every status (the holds
+//         select policy "seeker or owning agent reads holds").
+//   busy: other agents' held (unexpired) and confirmed (today or later,
+//         JST) holds as date and times only (rpc seeker_busy_blocks).
+//         Other agents' declined holds never reach the agent.
+// Keep this in step with that policy and function: if either changes, the
+// preview has to change too (see README, エージェントの見え方).
+function splitForPreview(rows, agentId) {
+  return {
+    own: rows.filter((h) => h.agent_id === agentId),
+    busy: rows
+      .filter((h) => h.agent_id !== agentId && h.status !== "declined")
+      .map((h) => ({ date: h.date, start_time: h.start_time, end_time: h.end_time })),
+  };
 }
 
 async function loadAgentNames() {
