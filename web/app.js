@@ -290,6 +290,8 @@ async function routePreview(r, token) {
     preview = null;
     view = "seeker";
     renderAppbar();
+    // Already on the preview route: the button would only lead back here.
+    $("preview-button").classList.add("hidden");
     showPreviewBar(null, res.error
       ? friendlyError("エージェントの一覧を読み込めませんでした。")
       : "つながっているエージェントがまだいないため、見え方を表示できません。");
