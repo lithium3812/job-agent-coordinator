@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>空き時間共有（パイロット）</title>
-  <link rel="stylesheet" href="styles.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
   <!-- App bar (signed-in screens only; hidden by CSS while the login card
@@ -91,6 +91,23 @@
         表示名：<span id="my-name"></span>
         <button id="my-name-edit" type="button" class="btn-link">変更</button>
       </p>
+    </section>
+
+    <!-- Agent preview (development aid, pilot only; SS_CONFIG.agentPreview).
+         The seeker, still signed in as the seeker, sees the agent screen as
+         the chosen connected agent would see it. Read-only: no action
+         buttons or forms are shown and no write is sent. -->
+    <section id="preview-bar" class="hidden card preview-bar" aria-labelledby="preview-title">
+      <div class="preview-bar-head">
+        <h2 id="preview-title" class="preview-title">エージェントの見え方（読み取り専用）</h2>
+        <button id="preview-exit" type="button" class="btn btn-secondary btn-small">求職者画面に戻る</button>
+      </div>
+      <div id="preview-agent-field" class="field">
+        <label for="preview-agent">表示するエージェント</label>
+        <select id="preview-agent"></select>
+      </div>
+      <p id="preview-message" class="notice" role="status"></p>
+      <p class="muted small">選んだエージェントに見える画面を、あなたのログインのまま表示しています。操作のボタンや入力欄は表示されず、ここから変更は送られません。DBの権限ルールを変えたときは、本物のエージェントでログインしても確かめてください。</p>
     </section>
 
     <!-- Detail header: seeker name; back link for agents only. The

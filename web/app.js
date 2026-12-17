@@ -43,6 +43,13 @@ let agentNames = new Map(); // seeker view: agent id -> display_name (for hold c
 let routeToken = 0;         // ignore results of superseded route renders
 let lastDetailKey = null;   // reset forms when the shown seeker / view changes
 let nameFormMode = null;    // "join" | "name" | "rename"
+let currentTab = null;      // tab shown in the detail view
+// Agent preview (AGENT_PREVIEW_ENABLED): while it is shown, view is "agent"
+// but the signed-in user is the seeker. preview = { agentId } of the agent
+// whose view is reproduced; previewAgents caches the seeker's connected
+// agents ({ list, error }) while the preview is open.
+let preview = null;
+let previewAgents = null;
 
 // Tentative holds (仮押さえ), table public.holds. Slots come from the
 // seeker's availability.json, holds from Supabase; they are merged at
@@ -109,6 +116,8 @@ async function refreshSession() {
     agentSeekers = null;
     agentNames = new Map();
     lastDetailKey = null;
+    preview = null;
+    previewAgents = null;
   }
   currentUser = user;
   $("app-message").textContent = "";
@@ -147,6 +156,9 @@ async function loadOwnRows() {
 function parseRoute(hash) {
   const h = String(hash || "");
   if (h === "#/" ) return { view: "agent", list: true };
+  if (h === "#/preview") return { view: "agent", preview: true };
+  let p = /^#\/preview\/([0-9a-fA-F-]{36})\/(availability|board)$/.exec(h);
+  if (p) return { view: "agent", preview: true, agentId: p[1].toLowerCase(), tab: p[2] };
   let m = /^#\/me\/(availability|board)$/.exec(h);
   if (m) return { view: "seeker", tab: m[1] };
   m = /^#\/s\/([0-9a-fA-F-]{36})\/(availability|board)$/.exec(h);
@@ -155,7 +167,9 @@ function parseRoute(hash) {
 }
 
 const defaultRoute = () => (own.seeker ? "#/me/availability" : "#/");
-const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSeeker.id}/${tab}`);
+const tabRoute = (tab) =>
+  preview ? `#/preview/${preview.agentId}/${tab}` :
+  view === "seeker" ? `#/me/${tab}` : `#/s/${currentSeeker.id}/${tab}`;
 
 function hideScreens() {
   closeHoldForm();
@@ -163,7 +177,7 @@ function hideScreens() {
   closeDocs();
   $("docs-button").classList.add("hidden");
   $("seeker-docs-button").classList.add("hidden");
-  for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
+  for (const id of ["preview-bar", "join-section", "list-section", "detail-head", "tab-nav",
     "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
   }
@@ -180,6 +194,12 @@ async function route() {
     return;
   }
   const r = parseRoute(location.hash);
+  if (r?.preview) {
+    await routePreview(r, token);
+    return;
+  }
+  preview = null;
+  previewAgents = null;
   if (!r || (r.view === "seeker" && !own.seeker) || (r.view === "agent" && !own.agent)) {
     location.replace(defaultRoute()); // fires hashchange -> route()
     return;
@@ -211,12 +231,87 @@ async function route() {
 
 function renderAppbar() {
   $("current-role").textContent =
+    preview ? "求職者としてログイン中（エージェントの見え方を表示中）" :
     view === "agent" ? "エージェントとしてログイン中" :
     view === "seeker" ? "求職者としてログイン中" : "";
   const both = Boolean(own.seeker && own.agent);
-  $("view-switch").classList.toggle("hidden", !both || !view);
+  $("view-switch").classList.toggle("hidden", !both || !view || Boolean(preview));
   $("view-switch").textContent = view === "agent" ? "求職者として表示" : "エージェントとして表示";
   $("preview-button").classList.toggle("hidden", !(AGENT_PREVIEW_ENABLED && own.seeker && view === "seeker"));
+}
+
+// ------------------------------------------------------------ agent preview
+
+// The seeker's connected agents (seeker_agents + agents rows the seeker can
+// read), sorted by name.
+async function getPreviewAgents() {
+  if (previewAgents && !previewAgents.error) return previewAgents;
+  const links = await supabaseClient.from("seeker_agents").select("agent_id").eq("seeker_id", own.seeker.id);
+  if (links.error) {
+    console.error("seeker_agents", links.error);
+    return (previewAgents = { list: null, error: true });
+  }
+  const ids = (links.data ?? []).map((l) => l.agent_id);
+  if (ids.length === 0) return (previewAgents = { list: [], error: false });
+  const agents = await supabaseClient.from("agents").select("id, display_name").in("id", ids);
+  if (agents.error) {
+    console.error("agents", agents.error);
+    return (previewAgents = { list: null, error: true });
+  }
+  const list = (agents.data ?? []).sort((a, b) =>
+    String(a.display_name ?? "").localeCompare(String(b.display_name ?? ""), "ja"));
+  return (previewAgents = { list, error: false });
+}
+
+const agentOptionLabel = (a) => (a.display_name ? `${a.display_name}さん` : "名前未設定のエージェント");
+
+// #/preview picks the first agent; #/preview/<agentId>/<tab> shows that
+// agent's view of the seeker's own data. Only for a seeker, and only when
+// the preview is enabled in config.js.
+async function routePreview(r, token) {
+  if (!AGENT_PREVIEW_ENABLED || !own.seeker) {
+    preview = null;
+    previewAgents = null;
+    location.replace(defaultRoute());
+    return;
+  }
+  const res = await getPreviewAgents();
+  if (token !== routeToken) return;
+  if (res.error || res.list.length === 0) {
+    preview = null;
+    view = "seeker";
+    renderAppbar();
+    showPreviewBar(null, res.error
+      ? friendlyError("エージェントの一覧を読み込めませんでした。")
+      : "つながっているエージェントがまだいないため、見え方を表示できません。");
+    return;
+  }
+  const agent = res.list.find((a) => a.id === r.agentId);
+  if (!agent) {
+    location.replace(`#/preview/${res.list[0].id}/${r.tab ?? "availability"}`);
+    return;
+  }
+  view = "agent";
+  preview = { agentId: agent.id };
+  currentSeeker = own.seeker;
+  renderAppbar();
+  showPreviewBar(res.list, "");
+  showDetail(r.tab);
+}
+
+function showPreviewBar(agents, message) {
+  $("preview-bar").classList.remove("hidden");
+  $("preview-message").textContent = message;
+  $("preview-agent-field").classList.toggle("hidden", !agents);
+  const select = $("preview-agent");
+  select.innerHTML = "";
+  for (const a of agents ?? []) {
+    const option = document.createElement("option");
+    option.value = a.id;
+    option.textContent = agentOptionLabel(a);
+    option.selected = a.id === preview?.agentId;
+    select.appendChild(option);
+  }
 }
 
 // ------------------------------------------------------- join / agent name
@@ -380,7 +475,8 @@ function seekerRow(seeker, counts, latest, next, recordsLoaded, now) {
 
 function showDetail(tab) {
   const isAgent = view === "agent";
-  const key = `${view}:${currentSeeker.id}`;
+  currentTab = tab;
+  const key = `${view}:${preview?.agentId ?? ""}:${currentSeeker.id}`;
   if (key !== lastDetailKey) {
     lastDetailKey = key;
     availabilityData = null;
@@ -396,6 +492,9 @@ function showDetail(tab) {
   }
   const label = seekerLabel(currentSeeker);
   $("detail-head").classList.toggle("hidden", !isAgent);
+  // The preview has no seeker list to go back to; the preview bar's
+  // 求職者画面に戻る takes its place.
+  $("back-link").classList.toggle("hidden", Boolean(preview));
   $("detail-title").textContent = label;
   $("availability-heading").textContent = isAgent ? `${label}の空き時間` : "あなたの空き時間";
   $("availability-legend").classList.toggle("hidden", !isAgent);
@@ -1275,6 +1374,12 @@ $("view-switch").addEventListener("click", () => {
 });
 $("preview-button").addEventListener("click", () => {
   location.hash = "#/preview";
+});
+$("preview-exit").addEventListener("click", () => {
+  location.hash = "#/me/availability";
+});
+$("preview-agent").addEventListener("change", (e) => {
+  location.hash = `#/preview/${e.target.value}/${currentTab ?? "availability"}`;
 });
 
 for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
