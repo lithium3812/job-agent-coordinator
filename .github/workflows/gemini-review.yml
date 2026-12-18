@@ -255,6 +255,18 @@ jobs:
           One or two sentences on test coverage of this change.
           PROMPT
 
+          # REVIEW.md（レビュー基準）は背景ファイルではなく指示として渡す。
+          # PR自身の変更分を読む：基準を変更するPRは新しい基準でレビューされるのが意図通り。
+          if [ -f REVIEW.md ] && [ ! -L REVIEW.md ]; then
+            {
+              echo
+              echo "Repository review instructions (REVIEW.md) follow. They override the"
+              echo "general guidance above where they conflict."
+              echo
+              cat REVIEW.md
+            } >> "${RUNNER_TEMP}/system.md"
+          fi
+
           jq -n --rawfile sys "${RUNNER_TEMP}/system.md" --rawfile ctx "${RUNNER_TEMP}/context.md" '{
             systemInstruction: {parts: [{text: $sys}]},
             contents: [{role: "user", parts: [{text: $ctx}]}],
