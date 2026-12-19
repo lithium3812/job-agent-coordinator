@@ -557,7 +557,8 @@
   本物では動かないことがある。
 - 結果：Actions の実行ページの成果物「playwright-report」（HTML レポート。
   主な画面のスクショつき。失敗時はトレースも）を 14 日間残す。リポジトリには
-  コミットしない。
+  コミットしない。GitHub の成果物の保存枠（アカウント全体）がいっぱいのときは
+  残せず、警告だけ出る（テストの合否は変わらない）。
 - 最初は必須チェックにしない（2026-12-19 決定）。ブラウザは Chromium だけ。
 - 手元で動かす：`npm ci` → `npx playwright install chromium` →
   `npm run test:ui`（レポートは `npm run test:ui:report`）。手元の

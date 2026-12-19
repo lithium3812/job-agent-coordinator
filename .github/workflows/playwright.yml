@@ -9,7 +9,8 @@
 # - 走るのは、画面・テスト・設定が変わった PR を開いたときと push のたび。
 #   ドキュメントだけの変更では走らない。手動実行もできる。
 # - 結果（HTML レポートとスクショ、失敗時のトレース）は成果物
-#   「playwright-report」として 14 日間残る。
+#   「playwright-report」として 14 日間残る。成果物の保存枠がいっぱいで
+#   残せないときは警告だけ出し、テストの合否は変えない。
 # - 最初は必須チェックにしない（失敗してもマージはできる）。2026-12-19 の決定。
 
 name: UI tests (Playwright)
@@ -74,13 +75,20 @@ jobs:
       - name: Run UI tests
         run: npx playwright test
 
+      # レポート（スクショ・失敗時のトレースを含む）。GitHub の成果物の保存枠が
+      # いっぱいのときはアップロードだけが失敗するので、テストの結果は変えない。
       - name: Upload report and screenshots
+        id: upload
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
-          path: |
-            playwright-report/
-            test-results/
+          path: playwright-report/
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Note when the report could not be kept
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: |
+          echo "::warning title=Report not uploaded::レポートを成果物として残せませんでした（GitHub の成果物の保存枠がいっぱいの可能性）。テストの結果はこの実行ログの「Run UI tests」にあります。"
