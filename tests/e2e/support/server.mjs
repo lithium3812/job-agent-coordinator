@@ -17,10 +17,17 @@ const TYPES = {
 };
 
 createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  let path;
+  try {
+    path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
   const rel = normalize(path === "/" ? "index.html" : path.replace(/^\/+/, ""));
   const file = join(ROOT, rel);
-  if (!file.startsWith(ROOT) || rel.split(sep).includes("..") || rel === "config.js") {
+  // Case-insensitive: macOS file systems would serve Config.js as config.js.
+  if (!file.startsWith(ROOT) || rel.split(sep).includes("..") || rel.toLowerCase() === "config.js") {
     res.writeHead(404).end();
     return;
   }

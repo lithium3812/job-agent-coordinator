@@ -14,7 +14,11 @@
 // Test hooks on window.__fake:
 //   db            the tables (arrays of rows)
 //   writes        every insert / update / delete / write rpc the app sent
-//   delayMs       delay before each response (to see 送信中…)
+//   delayMs       delay before each response
+//   pause()       hold every response from now on (requests still run, so
+//                 the db and writes change at once) until resume(); lets a
+//                 test look at 送信中… and submit again without racing a timer
+//   resume()      release the held responses
 //   emitAuth(ev)  fire an auth event for the current session (e.g. SIGNED_IN)
 (function () {
   "use strict";
@@ -28,11 +32,21 @@
   let session = seed.user ? { user: clone(seed.user), access_token: "fake-token" } : null;
   const listeners = new Set();
   let idCounter = 0;
+  let gate = null;
+  let release = null;
 
   const fake = {
     db,
     writes: [],
     delayMs: seed.delayMs || 0,
+    pause() {
+      if (!gate) gate = new Promise((resolve) => { release = resolve; });
+    },
+    resume() {
+      if (release) release();
+      gate = null;
+      release = null;
+    },
     emitAuth(event, user) {
       const s = user === undefined ? session : user ? { user, access_token: "fake-token" } : null;
       if (user !== undefined) session = s;
@@ -45,8 +59,11 @@
     idCounter += 1;
     return `00000000-0000-4000-8000-${String(idCounter).padStart(12, "0")}`;
   };
-  const respond = (value) =>
-    new Promise((resolve) => setTimeout(() => resolve(clone(value)), fake.delayMs));
+  const respond = (value) => {
+    const copy = clone(value);
+    return (gate || Promise.resolve()).then(() =>
+      new Promise((resolve) => setTimeout(() => resolve(copy), fake.delayMs)));
+  };
 
   // Today in JST, as the database's current_date would be in the app's checks.
   const todayJst = () => new Intl.DateTimeFormat("en-CA", {

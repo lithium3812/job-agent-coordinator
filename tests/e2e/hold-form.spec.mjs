@@ -1,7 +1,7 @@
 // 仮押さえフォーム（エージェント）：入力が消えない、モーダル、二重送信、
 // 重なりの拒否、作成。
 
-import { test, expect, table, writes } from "./support/fixtures.mjs";
+import { test, expect, pause, resume, table, writes } from "./support/fixtures.mjs";
 import { AGENT_A, AGENT_B, SEEKER, TOMORROW, baseTables, hold, userOf } from "./support/data.mjs";
 
 const agentScreen = `#/s/${SEEKER.id}/availability`;
@@ -70,28 +70,33 @@ test("フォームはモーダル：背景は押せず、Escで閉じる", async
 });
 
 test("保存を連打しても仮押さえは1件だけで、送信中は「送信中…」", async ({ page, openApp, shot }) => {
-  await openApp({ user: userOf(AGENT_A), hash: agentScreen, delayMs: 600 });
+  await openApp({ user: userOf(AGENT_A), hash: agentScreen });
   await openTomorrowForm(page);
   await expect(page.locator("#hold-start")).toHaveValue("15:00");
   await expect(page.locator("#hold-end")).toHaveValue("16:00");
   await page.locator("#hold-company").fill("会社A");
 
+  // Hold the database's answer so the form stays in its sending state for
+  // as long as the checks below take.
+  await pause(page);
   const submit = page.locator("#hold-form button[type=submit]");
   await submit.click();
   await expect(submit).toHaveText("送信中…");
   await expect(submit).toBeDisabled();
   await expect(page.locator("#hold-cancel")).toBeDisabled();
   await shot("送信中の仮押さえフォーム");
-  // More submits while the first is running: Enter and the form itself.
+  // More submits while the first is running, and Esc (ignored while sending).
   await page.evaluate(() => {
     const f = document.getElementById("hold-form");
     f.requestSubmit();
     f.requestSubmit();
   });
-  await page.keyboard.press("Escape"); // ignored while sending
+  await page.keyboard.press("Escape");
   await expect(form(page)).toBeVisible();
+  await expect(submit).toHaveText("送信中…");
+  await resume(page);
 
-  await expect(form(page)).toBeHidden({ timeout: 10_000 });
+  await expect(form(page)).toBeHidden();
   await expect(page.locator("#availability-message")).toHaveText("仮押さえしました（期限 1/14 14:07）。");
   const inserts = (await writes(page)).filter((w) => w.table === "holds" && w.action === "insert");
   expect(inserts).toHaveLength(1);

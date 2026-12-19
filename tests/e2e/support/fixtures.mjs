@@ -81,3 +81,6 @@ export { expect };
 // What the fake database received (inserts, updates, deletes, write rpcs).
 export const writes = (page) => page.evaluate(() => window.__fake.writes);
 export const table = (page, name) => page.evaluate((n) => window.__fake.db[n], name);
+// Hold / release every fake database response (see fake-supabase.js).
+export const pause = (page) => page.evaluate(() => window.__fake.pause());
+export const resume = (page) => page.evaluate(() => window.__fake.resume());

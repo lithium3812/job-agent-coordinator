@@ -83,6 +83,27 @@ test("一部だけ重なる仮押さえ・予定ありは、ラベル付きで1�
   await shot("一部だけ重なる表示");
 });
 
+test("ほかのエージェントの確定は時間だけ、お断りは出ない（エージェントの画面）", async ({ page, openApp, shot }) => {
+  const responded = new Date("2027-01-11T10:00:00+09:00").toISOString();
+  const confirmedB = hold({ id: "bbbbbbbb-0000-4000-8000-000000000061", agent_id: AGENT_B.id, date: DAY_AFTER, start_time: "15:00:00", end_time: "16:00:00", company: "会社Y", status: "confirmed", responded_at: responded });
+  const declinedB = hold({ id: "bbbbbbbb-0000-4000-8000-000000000062", agent_id: AGENT_B.id, date: DAY_AFTER, start_time: "13:00:00", end_time: "14:00:00", company: "会社X", status: "declined", responded_at: responded, decline_reason: "別の予定" });
+  await openApp({
+    user: userOf(AGENT_A),
+    tables: baseTables({ holds: [confirmedB, declinedB] }),
+    hash: `#/s/${SEEKER.id}/availability`,
+  });
+  const dayAfter = day(page, DAY_AFTER);
+  await expect(dayAfter.locator(".busy-chip")).toHaveText("予定あり 15:00–16:00");
+  // The declined hold's time is free again for this agent.
+  await expect(dayAfter.locator("button.avail-slot", { hasText: "13:00–15:00" })).toBeVisible();
+  await expect(page.locator(".hold-chip")).toHaveCount(0);
+  await expect(page.locator("section.declined-list")).toHaveCount(0);
+  for (const hidden of ["会社X", "会社Y", "別の予定", "エージェントB"]) {
+    await expect(page.locator("#availability-section")).not.toContainText(hidden);
+  }
+  await shot("ほかのエージェントの確定・お断り");
+});
+
 test("求職者：自分の空き時間を見られ、枠は押せない", async ({ page, openApp, shot }) => {
   await openApp({ user: userOf(SEEKER), hash: "#/me/availability" });
   await expect(page.locator("#current-role")).toHaveText("求職者としてログイン中");

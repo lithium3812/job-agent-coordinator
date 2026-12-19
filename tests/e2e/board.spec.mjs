@@ -1,6 +1,6 @@
 // 進捗ボード：エージェントの追加・編集、二重送信、求職者は閲覧のみ。
 
-import { test, expect, writes } from "./support/fixtures.mjs";
+import { test, expect, pause, resume, writes } from "./support/fixtures.mjs";
 import { AGENT_A, SEEKER, baseTables, record, userOf } from "./support/data.mjs";
 
 const existing = record({ id: "cccccccc-0000-4000-8000-000000000041", company: "会社C", stage: "書類選考", status: "awaiting_result", memo: "書類提出済み" });
@@ -8,7 +8,7 @@ const tables = () => baseTables({ records: [existing] });
 const row = (page, company) => page.locator("#records-body tr", { hasText: company });
 
 test("エージェントは進捗を追加でき、連打しても1件だけ", async ({ page, openApp, shot }) => {
-  await openApp({ user: userOf(AGENT_A), tables: tables(), hash: `#/s/${SEEKER.id}/board`, delayMs: 600 });
+  await openApp({ user: userOf(AGENT_A), tables: tables(), hash: `#/s/${SEEKER.id}/board` });
   await expect(page.locator("#board-heading")).toHaveText("テスト求職者さんの選考進捗");
   await expect(row(page, "会社C")).toContainText("結果待ち");
 
@@ -22,11 +22,14 @@ test("エージェントは進捗を追加でき、連打しても1件だけ", a
   await page.locator("#record-memo").fill("オンライン");
   await shot("進捗の追加フォーム");
 
+  await pause(page);
   const submit = page.locator("#record-form button[type=submit]");
   await submit.click();
   await expect(submit).toHaveText("送信中…");
+  await expect(submit).toBeDisabled();
   await page.evaluate(() => document.getElementById("record-form").requestSubmit());
-  await expect(page.locator("#record-form-message")).toHaveText("保存しました。", { timeout: 10_000 });
+  await resume(page);
+  await expect(page.locator("#record-form-message")).toHaveText("保存しました。");
 
   const inserts = (await writes(page)).filter((w) => w.table === "progress_records" && w.action === "insert");
   expect(inserts).toHaveLength(1);
