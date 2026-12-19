@@ -1,0 +1,12 @@
+{
+  "name": "job-agent-coordinator",
+  "private": true,
+  "description": "Pilot of the availability-sharing app. Node is used only for the UI tests (Playwright); web/ has no build step.",
+  "scripts": {
+    "test:ui": "playwright test",
+    "test:ui:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

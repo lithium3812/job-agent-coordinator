@@ -529,6 +529,40 @@
   変える場合はリポジトリ変数 `GEMINI_MODEL`（Settings > Secrets and variables > Actions > Variables）を
   設定する。
 
+## UI テスト（Playwright）
+
+`.github/workflows/playwright.yml` が、画面・テスト・設定を変えた PR を開いた
+とき・push のたびに、`web/` の画面を Chromium（スマホ幅 390×844、JST の固定
+時刻 2027-01-12 14:07）で実際に操作して確かめる。計画は Issue #12。
+
+- 何を確かめるか（`tests/e2e/`）：Step 2 の不具合（ログイン通知で入力が
+  消えない・二重送信・モーダル・過去の時刻・一部だけ重なる表示）、仮押さえの
+  作成と重なりの拒否（ほかの企業名が出ないこと）、確定・お断り、進捗ボード、
+  履歴書類ボタン、エージェントの見え方（ほかのエージェントの仮押さえは
+  「予定あり」だけ・書き込み0件）。
+- データ：本物の Supabase・パイロットのデータ・シークレットは使わない。
+  `web/supabase.js` はテストのときだけ `tests/e2e/support/fake-supabase.js`
+  （メモリ上の偽物）に、`config.js` はダミーの設定に差し替え、
+  `availability.json` と PDF もテストが返す。ほかのホストへの通信は止める。
+  テストのデータは `tests/e2e/support/data.mjs` の仮の名前だけ。
+- 偽の Supabase が真似ているのは、`app.js` が使う次のものだけ：
+  `auth.getSession` / `onAuthStateChange` / `signInWithOtp` / `signOut`、
+  `from(表)` の `select` / `eq` / `in` / `or` / `order` / `maybeSingle` /
+  `single` / `insert` / `update` / `delete`、rpc の `seeker_busy_blocks` と
+  `respond_to_hold`、`holds` の重なりの拒否（23P01）。RLS は真似ない
+  （DB の権限ルールは `supabase/tests/rls_multi_agent.sql` で確かめる）。
+  **運用ルール：`app.js` で Supabase の使い方を変えたとき（新しい表・rpc・
+  メソッド）、`supabase.js` を更新したとき、RLS・`seeker_busy_blocks` を
+  変えたときは、偽物も合わせて直す。** 古い偽物のままだとテストは通っても
+  本物では動かないことがある。
+- 結果：Actions の実行ページの成果物「playwright-report」（HTML レポート。
+  主な画面のスクショつき。失敗時はトレースも）を 14 日間残す。リポジトリには
+  コミットしない。
+- 最初は必須チェックにしない（2026-12-19 決定）。ブラウザは Chromium だけ。
+- 手元で動かす：`npm ci` → `npx playwright install chromium` →
+  `npm run test:ui`（レポートは `npm run test:ui:report`）。手元の
+  `web/config.js` は読まない（テストのサーバーは配信せず、テストが差し替える）。
+
 ## セットアップ
 
 1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
