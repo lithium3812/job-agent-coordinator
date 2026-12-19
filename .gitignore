@@ -9,3 +9,8 @@ web/config.js
 .gemini/
 .gemini-review/
 gha-creds-*.json
+
+# UI tests (Playwright)
+node_modules/
+playwright-report/
+test-results/
