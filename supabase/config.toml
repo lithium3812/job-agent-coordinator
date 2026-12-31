@@ -1,0 +1,43 @@
+#:schema https://supabase.com/schemas/config/v1.json
+# Supabase CLI config for job-agent-coordinator (local stack + CI only).
+# Reference: https://supabase.com/docs/guides/local-development/cli/config
+# Keys not listed here take the CLI defaults (pinned CLI version: see
+# .github/workflows/db-ci.yml). Same layout as Yukiai's config.toml.
+#
+# Production: Supabase project in Tokyo (ap-northeast-1).
+# No secrets belong in this file. Connection strings / tokens live only
+# in GitHub Actions secrets (see supabase/README.md).
+
+project_id = "job-agent-coordinator"
+
+[api]
+enabled = true
+port = 54321
+# The web app reads and writes public tables through PostgREST (RLS +
+# minimal grants) and calls two RPCs. pilot and net are never exposed.
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+# Must equal production's major version (`SHOW server_version;` on prod).
+# 17 is the default for projects created in 2025-2026; verify before the
+# first drift check (see supabase/README.md).
+major_version = 17
+
+[db.migrations]
+enabled = true
+
+[db.seed]
+# CI/local only; production never runs seed.sql.
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[auth]
+# The app signs in with magic links (signInWithOtp). db-ci runs without
+# GoTrue (-x gotrue): auth.users and auth.uid() come from the Postgres
+# image. Kept on for local runs so `supabase start` gives the full stack.
+enabled = true
+site_url = "http://127.0.0.1:3000"

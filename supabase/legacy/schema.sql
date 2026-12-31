@@ -1,3 +1,13 @@
+-- ===========================================================================
+-- FROZEN HISTORY. DO NOT EDIT, DO NOT APPLY ANYWHERE.
+-- Since 2026-12-31 (Step 3, Issue #16) the database is defined by
+-- supabase/migrations/ (baseline: 20261231000000_baseline.sql) and changed
+-- only through new migration files (see supabase/README.md). This file is
+-- the hand-maintained record of how production reached that baseline. It
+-- cannot be applied to an empty database (the "Pilot fix round" section
+-- expects exactly one existing seekers row).
+-- ===========================================================================
+--
 -- job-agent-coordinator: progress board schema
 --
 -- Status: APPLIED on 2026-12-07 to the Supabase project
@@ -51,9 +61,10 @@
 --
 -- 2026-12-11: the "Security fixes (Step 1)" section at the end of this
 -- file (updated_by server-only and not selectable, holds DELETE by status
--- tightened, notify shared secret + kill switches in the claim RPCs) is
--- NOT APPLIED yet. Once applied, the grants for progress_records in the
--- "Data API grants" block are superseded by that section.
+-- tightened, notify shared secret + kill switches in the claim RPCs) was
+-- added; parts S-A and S-B were APPLIED to production by 2026-12-13 (PR #1
+-- merged after the apply). The grants for progress_records in the "Data
+-- API grants" block are superseded by that section.
 --
 -- Not changed: the default privileges owned by supabase_admin still grant
 -- broad rights on FUTURE public tables (and EXECUTE on functions) to anon
@@ -1091,9 +1102,10 @@ grant update (status, next_at) on public.progress_records to authenticated;
 -- ===========================================================================
 -- Security fixes (Step 1) — added 2026-12-11
 -- ===========================================================================
--- Status: NOT APPLIED. Apply in two parts (S-A, then S-B after web v10 is
--- live) following the deploy sequence in README「状況（2026-12-11：
--- セキュリティ修正）」. Policies stay at 15 (holds: 1 replaced).
+-- Status: APPLIED to production in two parts (S-A, then S-B after web v10
+-- was live) following the deploy sequence in README「状況（2026-12-11：
+-- セキュリティ修正）」, by 2026-12-13 (PR #1 merged after the apply).
+-- Policies stay at 15 (holds: 1 replaced).
 --
 -- What changes:
 --   S1 progress_records.updated_by is server-internal. A BEFORE INSERT OR

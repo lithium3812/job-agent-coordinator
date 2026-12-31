@@ -1,0 +1,148 @@
+name: DB CI (migrations from zero + smoke + destructive gate)
+
+# Proves the database can be rebuilt from supabase/migrations/ on an
+# empty local Supabase stack, then runs SQL smoke tests against it.
+# No production access: this workflow uses no secrets at all. Applying
+# migrations to production is db-deploy.yml (master only).
+# Same mechanism as Yukiai's db-ci.yml (lithium3812/yukiai). Difference:
+# like this repo's other checks, it runs on pull requests and by hand,
+# not on push to master. Not a required check (decided 2026-12-19).
+# The RLS matrix (supabase/tests/rls_multi_agent.sql) is added on top of
+# this in Issue #15.
+
+on:
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "tool/check_destructive_sql.py"
+      - "tool/tests/test_check_destructive_sql.py"
+      - "tool/db_deploy_plan.py"
+      - "tool/tests/test_db_deploy_plan.py"
+      - ".github/workflows/db-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pin one CLI version; bump deliberately (also db-deploy.yml and
+  # supabase/README.md). Same value as Yukiai.
+  SUPABASE_CLI_VERSION: "3.6.0"
+  # Local stack only (default local credentials, not a secret).
+  LOCAL_DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+  BASELINE: supabase/migrations/20261231000000_baseline.sql
+
+jobs:
+  destructive-gate:
+    name: Destructive-DDL gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Self-test the gate
+        run: python3 -m unittest discover -s tool/tests -p 'test_check_destructive_sql.py' -v
+      - name: Unit-test the deploy plan parser
+        run: python3 -m unittest discover -s tool/tests -p 'test_db_deploy_plan.py' -v
+      - name: Check migration file names
+        # Same fail-closed check db-deploy runs (tool/db_deploy_plan.py
+        # local_versions): every .sql file is <14-digit version>_<name>.sql
+        # and versions are unique. Caught here so a bad name never reaches
+        # master, where db-deploy would stop on it.
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tool")
+          from db_deploy_plan import LocalError, local_versions
+          try:
+              versions = local_versions(Path("supabase/migrations"))
+          except LocalError as e:
+              sys.exit(f"migration file names: {e}")
+          print(f"migration file names OK: {len(versions)} file(s)")
+          PY
+      - name: Check migrations
+        # Fails on drop table/schema/column, truncate, delete without
+        # where, or alter column type unless the file's header has
+        # "-- destructive-approved: <reason>".
+        run: python3 tool/check_destructive_sql.py supabase/migrations
+
+  from-zero:
+    name: Migrations from zero + smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v3.2.0
+        with:
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+
+      - name: seed.sql must stay statement-free
+        # supabase start runs seed.sql; production never does. Rows there
+        # could mask a migration-only bug, so CI rejects any SQL statement
+        # in it (comments only).
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "tool")
+          from check_destructive_sql import strip_sql
+          text = open("supabase/seed.sql", encoding="utf-8").read()
+          if strip_sql(text).replace(";", "").strip():
+              sys.exit("supabase/seed.sql contains SQL; CI requires it to be "
+                       "comments only (see the note in the file).")
+          PY
+
+      - name: Hold back migrations after the baseline
+        # The baseline replay below must run against the baseline-only
+        # state: replaying it after later migrations would fail on, or
+        # silently revert, their changes. The held-back files are applied
+        # with "migration up" after the replay.
+        run: |
+          mkdir -p "$RUNNER_TEMP/later-migrations"
+          find supabase/migrations -maxdepth 1 -name '*.sql' ! -path "$BASELINE" \
+            -exec mv -t "$RUNNER_TEMP/later-migrations" {} +
+          ls supabase/migrations "$RUNNER_TEMP/later-migrations"
+
+      - name: Start local Supabase (applies the baseline + seed.sql)
+        # Only Postgres is needed. The Postgres image itself creates the
+        # anon / authenticated / service_role roles, the auth schema with
+        # auth.users and auth.uid(), Vault and pg_net; GoTrue is not needed
+        # for the schema.
+        run: >
+          supabase start
+          -x gotrue,realtime,storage-api,imgproxy,kong,mailpit,postgrest,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+
+      - name: Ensure psql
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: Replay baseline (must be idempotent)
+        run: psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -q -f "$BASELINE"
+
+      - name: Apply the held-back migrations
+        run: |
+          find "$RUNNER_TEMP/later-migrations" -maxdepth 1 -name '*.sql' \
+            -exec mv -t supabase/migrations {} +
+          supabase migration up --local
+
+      - name: Applied migrations (informational)
+        continue-on-error: true
+        run: supabase migration list --local
+
+      - name: Smoke tests
+        run: psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/smoke.sql
+
+      - name: No HTTP request left queued
+        # The notify triggers hold the production Edge Function URLs
+        # (Issue #17). Nothing in CI may queue a request to them.
+        run: |
+          n="$(psql "$LOCAL_DB_URL" -tA -v ON_ERROR_STOP=1 -c 'select count(*) from net.http_request_queue')"
+          echo "net.http_request_queue rows: $n"
+          [ "$n" = "0" ] || { echo "::error::pg_net has queued requests ($n); CI must never call the production Edge Functions"; exit 1; }
+
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop --no-backup || true
