@@ -1,0 +1,14 @@
+-- Seed data: local stack and CI only (`supabase start` /
+-- `supabase db reset`). Production NEVER runs this file.
+--
+-- Intentionally empty. The pilot's admin data (the pilot.settings row,
+-- the seeker's display_name / availability_url, seeker_agents links) is
+-- production data and never lives in this repository. Tests create their
+-- own fixtures inside rolled-back transactions
+-- (supabase/tests/rls_multi_agent.sql).
+--
+-- Keep this file comments-only: db-ci fails if it contains any SQL
+-- statement, because CI's from-zero build runs it but production never
+-- does, so rows here could mask a migration-only bug or skew the checks
+-- in tests/smoke.sql. Local fixtures belong in a separate file you load
+-- by hand (placeholders only, see CLAUDE.md).
