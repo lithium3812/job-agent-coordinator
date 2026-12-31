@@ -17,18 +17,22 @@ to skip.
 
 ## Always check
 
-- Access model: holds are shown in detail only to the agent who placed them
-  and to the seeker; other agents see anonymous busy blocks (date and time
-  only), never hold status or decline reasons, and declined holds do not
-  reach them at all. Schema or RLS changes must preserve this; when in
-  doubt, deny by default.
-- Secrets: no API keys, tokens, passwords, or connection strings in code,
-  comments, fixtures, or commit messages. `web/config.js` is git-ignored and
-  must never be committed; flag any change that adds it or removes it from
-  `.gitignore`.
-- Personal data: no real names, email addresses, company names from actual
-  job searches, or calendar contents. Neutral placeholders only.
+The facts behind these checks (the access model, where secrets live, what
+counts as personal data) live in `CLAUDE.md`; read them there. Here is only
+how review treats them.
+
+- Access model: flag any schema, RLS, or query change that shows the seeker's
+  data, holds, hold status, or decline reasons to anyone `CLAUDE.md` does not
+  allow. When in doubt, treat it as a finding (deny by default).
+- Secrets: flag any secret in code, comments, fixtures, or commit messages,
+  and any change that adds `web/config.js` or removes it from `.gitignore`.
+- Personal data: flag real personal data in code, fixtures, or commit
+  messages; only neutral placeholders are allowed.
 - Tests for changed behavior, especially around RLS and the access model.
+- Test deletion, weakening, or changed expected values (removed or skipped
+  tests, loosened assertions, lowered counts or thresholds). Flag each one and
+  ask the PR to say why; a change that makes a failing check pass without
+  fixing the cause is High.
 
 ## Skip
 
