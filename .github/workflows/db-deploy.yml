@@ -1,0 +1,384 @@
+name: DB deploy (production migrations)
+
+# Applies supabase/migrations/ to the production database. This is the
+# ONLY workflow that sees the production secret SUPABASE_DB_URL, and it is
+# never triggered by pull requests (db-ci.yml covers PRs, without secrets).
+#
+# Triggers:
+#   push to master touching supabase/migrations/** -> action=deploy
+#   workflow_dispatch                             -> action chosen below
+#
+# Actions:
+#   deploy           baseline guard -> destructive gate -> (backup) ->
+#                    dry run -> db push -> verify history
+#   repair-baseline  record the baseline as applied (metadata only, once)
+#   drift-check      read-only: prod schema vs migrations, history diff
+#
+# Helper logic (history parsing, pending/stray, destructive gate) lives in
+# tool/db_deploy_plan.py and is unit-tested; this file only orchestrates.
+#
+# Copied from Yukiai's db-deploy.yml (lithium3812/yukiai, 2026-12-12) with
+# only the branch (master) and the baseline version changed (Issue #16).
+#
+# Until the repository secret SUPABASE_DB_URL is registered, every run
+# (including the push-triggered deploy when this file first lands on
+# master) fails at "Check production secret is set" and touches nothing.
+# Until repair-baseline has run, deploy fails at the baseline guard.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "supabase/migrations/**"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy | repair-baseline | drift-check"
+        type: choice
+        options: [deploy, repair-baseline, drift-check]
+        default: deploy
+      confirm_destructive:
+        description: "Version (14 digits) of the ONE pending destructive migration to apply"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One lock for every action against production; a running deploy is
+# never cancelled half-way (queued runs wait instead).
+concurrency:
+  group: db-deploy
+  cancel-in-progress: false
+
+env:
+  # Same pin as db-ci.yml; bump both deliberately (also supabase/README.md).
+  SUPABASE_CLI_VERSION: "3.6.0"
+  # Recorded as applied via repair-baseline; never executed in production.
+  BASELINE_VERSION: "20261231000000"
+  # BACKUP_AGE_PUBLIC_KEY is a post-quantum recipient (age1pq1...,
+  # ML-KEM-768+X25519), which needs age >= 1.3.0; Ubuntu's apt age is too
+  # old. Pinned release + its published sha256 (GitHub asset digest).
+  AGE_VERSION: "1.4.0"
+  AGE_SHA256: "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+  # Push events have no inputs: they always behave as action=deploy, and
+  # never carry a destructive confirmation.
+  ACTION: ${{ github.event_name == 'push' && 'deploy' || inputs.action }}
+  CONFIRM_DESTRUCTIVE: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_destructive || '' }}
+  MIGRATIONS_DIR: supabase/migrations
+  # Plain CLI output for tool/db_deploy_plan.py (which also strips ANSI).
+  NO_COLOR: "1"
+
+jobs:
+  db:
+    name: ${{ github.event_name == 'push' && 'deploy' || inputs.action }}
+    runs-on: ubuntu-latest
+    # deploy/drift-check may pull Docker images (pg_dump, shadow DB).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs and ref
+        # A dispatch from a feature branch would push that branch's
+        # migrations to production, and every action (drift-check
+        # included) hands that branch's code the production secret. So
+        # every action runs only on master.
+        # Defence in depth only: anyone with write access can edit this
+        # check away on their branch and dispatch it from there. The real
+        # control is a GitHub Environment holding SUPABASE_DB_URL with a
+        # master-only deployment-branch rule (follow-up; needs owner setup).
+        run: |
+          set -euo pipefail
+          case "$ACTION" in
+            deploy|repair-baseline|drift-check) ;;
+            *) echo "::error::unknown action '$ACTION'"; exit 1 ;;
+          esac
+          if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+            echo "::error::action=$ACTION only runs on master (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [ -n "$CONFIRM_DESTRUCTIVE" ] && ! [[ "$CONFIRM_DESTRUCTIVE" =~ ^[0-9]{14}$ ]]; then
+            echo "::error::confirm_destructive must be a 14-digit migration version"
+            exit 1
+          fi
+          echo "action=$ACTION ref=$GITHUB_REF event=$GITHUB_EVENT_NAME confirm_destructive=${CONFIRM_DESTRUCTIVE:-<none>}"
+
+      - name: Self-test the deploy helper and the destructive gate
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tool/tests -p 'test_db_deploy_plan.py'
+          python3 -m unittest discover -s tool/tests -p 'test_check_destructive_sql.py'
+
+      - name: Destructive gate (all files, same check as db-ci)
+        # Repeated here in case a migration reached master without db-ci.
+        run: python3 tool/check_destructive_sql.py "$MIGRATIONS_DIR"
+
+      - uses: supabase/setup-cli@v3.2.0
+        with:
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+
+      - name: Check production secret is set
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_DB_URL:-}" ]; then
+            echo "::error::secret SUPABASE_DB_URL is empty or not set (Settings -> Secrets and variables -> Actions)"
+            exit 1
+          fi
+          echo "SUPABASE_DB_URL is set (value not printed)"
+          supabase --version
+
+      - name: Remote migration history (before)
+        # Printed before anything mutates: drift evidence for this run.
+        # A failure to list is a real signal and fails the run.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          supabase migration list --remote="$SUPABASE_DB_URL" 2>&1 | tee "$RUNNER_TEMP/list-before.txt"
+          echo "--- parsed remote versions ---"
+          python3 tool/db_deploy_plan.py remote "$RUNNER_TEMP/list-before.txt"
+
+      # ---------------------------------------------------------------
+      # action=repair-baseline
+      # ---------------------------------------------------------------
+      - name: "repair-baseline: mark baseline as applied"
+        if: env.ACTION == 'repair-baseline'
+        # Production already has everything the baseline creates, so it is
+        # recorded, never executed. `migration repair` writes only to
+        # supabase_migrations.schema_migrations (no DDL). Idempotent.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          if python3 tool/db_deploy_plan.py has "$RUNNER_TEMP/list-before.txt" "$BASELINE_VERSION"; then
+            echo "Baseline $BASELINE_VERSION is already in remote history; nothing to repair."
+            echo "Baseline \`$BASELINE_VERSION\` already recorded as applied; repair skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          supabase migration repair "$BASELINE_VERSION" --status applied --yes --remote="$SUPABASE_DB_URL"
+          echo "Baseline \`$BASELINE_VERSION\` marked as applied (metadata only)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "repair-baseline: verify"
+        if: env.ACTION == 'repair-baseline'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          supabase migration list --remote="$SUPABASE_DB_URL" 2>&1 | tee "$RUNNER_TEMP/list-after.txt"
+          if ! python3 tool/db_deploy_plan.py has "$RUNNER_TEMP/list-after.txt" "$BASELINE_VERSION"; then
+            echo "::error::baseline $BASELINE_VERSION is still not in remote history after repair"
+            exit 1
+          fi
+          pending="$(python3 tool/db_deploy_plan.py pending "$RUNNER_TEMP/list-after.txt" "$MIGRATIONS_DIR")"
+          {
+            echo "Remote history now contains the baseline."
+            echo
+            echo "Pending (applied by the next deploy): ${pending:-none}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # ---------------------------------------------------------------
+      # action=drift-check (read-only)
+      # ---------------------------------------------------------------
+      - name: "drift-check: schema diff and history"
+        if: env.ACTION == 'drift-check'
+        # db diff builds a shadow DB from local migrations (Docker) and
+        # compares production with it. Tooling limits (shadow build, pooler
+        # catalog access) must not fail the job, so its exit code is
+        # captured and reported instead. The first run (before
+        # repair-baseline) is the Step 3 cross-check of the baseline against
+        # production (Issue #16): any diff there is fixed in the migrations
+        # before repair-baseline is run.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -uo pipefail
+          diff_out="$RUNNER_TEMP/drift.sql"
+          diff_err="$RUNNER_TEMP/drift.err"
+          # GitHub runs this with `bash -e`: turn -e off explicitly so the
+          # diff's exit code can be captured instead of ending the step.
+          set +e
+          supabase db diff --remote="$SUPABASE_DB_URL" >"$diff_out" 2>"$diff_err"
+          rc=$?
+          set -e
+          echo "--- db diff stderr ---"; cat "$diff_err"
+          echo "--- db diff stdout ---"; cat "$diff_out"
+          cap() { head -c 60000 "$1"; [ "$(wc -c <"$1")" -le 60000 ] || printf '\n... (truncated; full output in the job log)\n'; }
+          {
+            echo "## Drift check"
+            echo
+            if [ "$rc" -ne 0 ]; then
+              echo "**db diff failed (exit $rc).** Likely a tooling limit (shadow DB / Docker / pooler catalog access), not proof of drift."
+              echo
+              echo '```'; cap "$diff_err"; echo '```'
+            elif [ -z "$(tr -d '[:space:]' <"$diff_out")" ]; then
+              echo "No drift detected: production matches supabase/migrations/."
+            else
+              echo "**Drift detected** (SQL that would make production match the migrations):"
+              echo
+              echo '```sql'; cap "$diff_out"; echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::db diff failed with exit $rc (tooling limit, see summary); drift not determined"
+          elif [ -n "$(tr -d '[:space:]' <"$diff_out")" ]; then
+            echo "::warning::schema drift detected between production and supabase/migrations (see summary)"
+          else
+            echo "No drift detected."
+          fi
+
+          pending="$(python3 tool/db_deploy_plan.py pending "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR")"
+          stray="$(python3 tool/db_deploy_plan.py stray "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR")"
+          pending="$(tr '\n' ' ' <<<"$pending" | xargs)"
+          stray="$(tr '\n' ' ' <<<"$stray" | xargs)"
+          {
+            echo
+            echo "## Migration history"
+            echo
+            echo "- Pending (local, not in remote): ${pending:-none}"
+            echo "- Stray (remote, no local file): ${stray:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$pending" ] || echo "::warning::pending migrations not yet in production: $pending"
+          [ -z "$stray" ] || echo "::warning::remote history has versions with no local file: $stray"
+          if ! python3 tool/db_deploy_plan.py has "$RUNNER_TEMP/list-before.txt" "$BASELINE_VERSION"; then
+            echo "::warning::baseline $BASELINE_VERSION not recorded in production; run action=repair-baseline before any deploy"
+            echo "- Baseline \`$BASELINE_VERSION\` NOT recorded: run \`repair-baseline\` before deploying." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # ---------------------------------------------------------------
+      # action=deploy
+      # ---------------------------------------------------------------
+      - name: "deploy: baseline guard"
+        if: env.ACTION == 'deploy'
+        # Without the baseline in remote history, db push would try to run
+        # the whole baseline against production. Never let that happen.
+        run: |
+          set -euo pipefail
+          if ! python3 tool/db_deploy_plan.py has "$RUNNER_TEMP/list-before.txt" "$BASELINE_VERSION"; then
+            echo "::error::baseline $BASELINE_VERSION is not recorded in production. Refusing to deploy (db push would execute the baseline). Run once: gh workflow run db-deploy.yml --ref master -f action=repair-baseline"
+            exit 1
+          fi
+          echo "Baseline $BASELINE_VERSION is recorded in production."
+
+      - name: "deploy: pending migrations + destructive gate"
+        id: gate
+        if: env.ACTION == 'deploy'
+        # Only PENDING files matter: an already-applied destructive
+        # migration never blocks later deploys. A pending destructive one
+        # applies only from a manual dispatch whose confirm_destructive
+        # equals its version (push runs carry no confirmation), and only
+        # one at a time.
+        run: |
+          set -euo pipefail
+          pending="$(python3 tool/db_deploy_plan.py pending "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR" | tr '\n' ' ' | xargs)"
+          echo "Pending migrations: ${pending:-none}"
+          if ! python3 tool/db_deploy_plan.py gate "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR" \
+              --confirm "$CONFIRM_DESTRUCTIVE" >"$RUNNER_TEMP/gate.out"; then
+            echo "::error::destructive gate refused this deploy (reason above); nothing was applied"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/gate.out"
+          grep '^destructive=' "$RUNNER_TEMP/gate.out" >> "$GITHUB_OUTPUT"
+
+      - name: "deploy: install age ${{ env.AGE_VERSION }}"
+        if: env.ACTION == 'deploy' && steps.gate.outputs.destructive != ''
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o age.tar.gz \
+            "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum -c -
+          tar xzf age.tar.gz age/age
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 age/age "$RUNNER_TEMP/bin/age"
+          "$RUNNER_TEMP/bin/age" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: "deploy: encrypted backup before destructive apply"
+        if: env.ACTION == 'deploy' && steps.gate.outputs.destructive != ''
+        # No backup, no destructive apply: any failure here fails the run.
+        # Dumps are encrypted to the owner's offline-held key; only the
+        # .age file leaves the runner. Plaintext is removed on exit.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_AGE_PUBLIC_KEY: ${{ vars.BACKUP_AGE_PUBLIC_KEY }}
+          DESTRUCTIVE_VERSION: ${{ steps.gate.outputs.destructive }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKUP_AGE_PUBLIC_KEY:-}" ]; then
+            echo "::error::repository variable BACKUP_AGE_PUBLIC_KEY is empty; refusing destructive apply without a backup"
+            exit 1
+          fi
+          work="$RUNNER_TEMP/backup"
+          out="$RUNNER_TEMP/backup-out"
+          mkdir -p "$work" "$out"
+          trap 'rm -rf "$work"' EXIT
+          supabase db dump --remote="$SUPABASE_DB_URL" -f "$work/schema.sql"
+          supabase db dump --remote="$SUPABASE_DB_URL" --data-only -f "$work/data.sql"
+          for f in schema.sql data.sql; do
+            [ -s "$work/$f" ] || { echo "::error::backup dump $f is empty"; exit 1; }
+          done
+          ls -l "$work"
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          name="db-backup-${stamp}-run${GITHUB_RUN_ID}-before-${DESTRUCTIVE_VERSION}"
+          # Stream tar into age: no plaintext tarball is written to disk.
+          tar czf - -C "$work" schema.sql data.sql \
+            | age -r "$BACKUP_AGE_PUBLIC_KEY" -o "$out/${name}.sql.tar.gz.age"
+          head -c 21 "$out/${name}.sql.tar.gz.age" | grep -q '^age-encryption.org/v1' \
+            || { echo "::error::encrypted backup has no age header"; exit 1; }
+          rm -rf "$work"
+          ls -l "$out"
+          echo "BACKUP_NAME=$name" >> "$GITHUB_ENV"
+
+      - name: "deploy: upload encrypted backup"
+        if: env.ACTION == 'deploy' && steps.gate.outputs.destructive != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BACKUP_NAME }}
+          path: ${{ runner.temp }}/backup-out/*.age
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: "deploy: dry run"
+        if: env.ACTION == 'deploy'
+        # No --yes here: a dry run changes nothing and needs no consent, and
+        # the CLI's own guidance is to run it without --yes / SUPABASE_YES
+        # (with either, its connection retry may remove network bans).
+        # Seeds/roles are never pushed: no --include-seed / --include-roles.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          supabase db push --dry-run --remote="$SUPABASE_DB_URL"
+
+      - name: "deploy: apply"
+        if: env.ACTION == 'deploy'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          supabase db push --yes --remote="$SUPABASE_DB_URL"
+
+      - name: "deploy: verify remote history"
+        if: env.ACTION == 'deploy'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          DESTRUCTIVE_VERSION: ${{ steps.gate.outputs.destructive }}
+        run: |
+          set -euo pipefail
+          supabase migration list --remote="$SUPABASE_DB_URL" 2>&1 | tee "$RUNNER_TEMP/list-after.txt"
+          before="$(python3 tool/db_deploy_plan.py pending "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR" | tr '\n' ' ' | xargs)"
+          if ! python3 tool/db_deploy_plan.py verify "$RUNNER_TEMP/list-after.txt" "$MIGRATIONS_DIR"; then
+            echo "::error::db push finished but not every local migration is in production's history (see above)"
+            exit 1
+          fi
+          {
+            echo "## DB deploy"
+            echo
+            echo "- Applied this run: ${before:-none}"
+            if [ -n "$DESTRUCTIVE_VERSION" ]; then
+              echo "- Destructive migration \`$DESTRUCTIVE_VERSION\` applied after an encrypted backup (artifact \`${BACKUP_NAME:-?}\`, 30 days)."
+            fi
+            echo "- Every local migration is in production's history."
+          } >> "$GITHUB_STEP_SUMMARY"
