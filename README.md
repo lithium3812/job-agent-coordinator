@@ -94,8 +94,11 @@
 
 ## ディレクトリ
 
-- `supabase/schema.sql` — DBスキーマとRLSポリシー
-  （適用状況は節ごとに下記の「状況」参照）
+- `supabase/migrations/` — DB の唯一の正（マイグレーション。2026-12-31 の
+  ベースライン `20261231000000_baseline.sql` から始まる）。変更の手順は
+  下記「DB の変更（マイグレーション）」と `supabase/README.md`
+- `supabase/legacy/schema.sql` — マイグレーション化する前に本番へ手で流した
+  SQL の履歴（凍結。どこにも適用しない。下記の「状況」の各節はこの履歴の記録）
 - `supabase/functions/notify-hold-created/` — 仮押さえ作成時に求職者へ
   メールを送る Edge Function（Gmail SMTP。送信元・宛先・アプリ
   パスワードは Edge Function のシークレットにのみ置き、リポジトリには書かない）
@@ -318,7 +321,8 @@
 
 ## 状況（2026-12-11：セキュリティ修正）
 
-**未適用**（リポジトリのみ）。`supabase/schema.sql` 末尾の
+**適用済み**（2026-12-13 までに S-A・S-B とも本番へ。PR #1 は適用後に
+マージ）。`supabase/legacy/schema.sql` 末尾の
 「Security fixes (Step 1)」節（パート S-A / S-B）。ポリシーは15件のまま。
 
 - `progress_records.updated_by` はサーバー側だけの列にした：
@@ -564,9 +568,38 @@
   `npm run test:ui`（レポートは `npm run test:ui:report`）。手元の
   `web/config.js` は読まない（テストのサーバーは配信せず、テストが差し替える）。
 
+## DB の変更（マイグレーション）
+
+2026-12-31（Step 3、計画は Issue #16）から、DB は `supabase/migrations/` を
+唯一の正とし、master へのマージで CI が本番へ適用する。仕組みは Yukiai と
+同じ。詳しい手順は `supabase/README.md`。
+
+- 変更の足し方：`supabase/migrations/<UTC の年月日時分秒>_<名前>.sql` を新しく
+  足す。マージ済みのファイルは直さない（直すときは新しいファイルで）。
+  **本番の DB に SQL エディタや MCP で手で SQL を流さない。**
+- PR ごと（`db-ci.yml`、シークレットなし）：空のローカル Supabase に
+  マイグレーションを流し、ベースラインをもう一度流して冪等性を確かめ、
+  `supabase/tests/smoke.sql`（表・RLS・ポリシー15件・トリガー・権限）と
+  破壊的変更の検査を通す。RLS マトリクスはこの上に #15 で載せる。必須
+  チェックにはしない（2026-12-19 決定）。
+- master への push（`db-deploy.yml`、本番の秘密 `SUPABASE_DB_URL` を持つ唯一の
+  ワークフロー）：`supabase/migrations/` に触れるマージで `supabase db push`。
+  ベースラインが本番の履歴に「適用済み」と記録されるまでは止まる（baseline
+  guard）。破壊的変更は自動では流れず、手動の確認と暗号化バックアップが要る。
+- 本番への反映（マージ後、健一さんか Muse の確認のうえで、この順番）：
+  1. 健一さんが `SUPABASE_DB_URL`（セッションプーラー）を Actions シークレットに
+     登録する。それまでの deploy は秘密がないので失敗するだけで、本番には
+     何も起きない（想定どおり）。
+  2. `drift-check`（読み取りだけ）で本番とベースラインの差を見る。差があれば
+     マイグレーション側を直してから先へ進む。
+  3. `repair-baseline` でベースラインを「適用済み」と記録だけする（DDL なし）。
+  4. 以後、`supabase/migrations/` に触れる PR のマージで自動適用される。
+
 ## セットアップ
 
-1. ✅ Supabaseプロジェクトを作成し、`supabase/schema.sql` を適用する。
+1. ✅ Supabaseプロジェクトを作成し、スキーマを適用する（作り直すときは
+   `supabase/README.md`「Rebuild from scratch」。`supabase/migrations/` を
+   ゼロから流す）。
 2. ✅ `web/config.js` にプロジェクトURLと publishable key を設定する
    （このファイルはコミットしない）。
    パイロットでは開発用の `agentPreview: true` も置く（上記「状況
