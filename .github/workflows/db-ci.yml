@@ -47,6 +47,23 @@ jobs:
         run: python3 -m unittest discover -s tool/tests -p 'test_check_destructive_sql.py' -v
       - name: Unit-test the deploy plan parser
         run: python3 -m unittest discover -s tool/tests -p 'test_db_deploy_plan.py' -v
+      - name: Check migration file names
+        # Same fail-closed check db-deploy runs (tool/db_deploy_plan.py
+        # local_versions): every .sql file is <14-digit version>_<name>.sql
+        # and versions are unique. Caught here so a bad name never reaches
+        # master, where db-deploy would stop on it.
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tool")
+          from db_deploy_plan import LocalError, local_versions
+          try:
+              versions = local_versions(Path("supabase/migrations"))
+          except LocalError as e:
+              sys.exit(f"migration file names: {e}")
+          print(f"migration file names OK: {len(versions)} file(s)")
+          PY
       - name: Check migrations
         # Fails on drop table/schema/column, truncate, delete without
         # where, or alter column type unless the file's header has

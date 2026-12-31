@@ -43,7 +43,9 @@ only to show how production got to the baseline.
    replays the baseline once more (idempotency, checked before any later
    migration is applied), applies the remaining migrations with
    `supabase migration up`, runs `tests/smoke.sql`, checks that no pg_net
-   request was queued, and runs the destructive gate. It also fails if
+   request was queued, and runs the destructive gate and the same
+   file-name check as db-deploy (`<14-digit version>_<name>.sql`, unique
+   versions). It also fails if
    `seed.sql` contains any SQL statement. `tests/smoke.sql` asserts the
    exact policies, triggers and grants; update its expected values in the
    same PR when a migration changes them on purpose. db-ci is not a

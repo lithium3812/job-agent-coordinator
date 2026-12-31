@@ -91,21 +91,24 @@ begin
     raise exception 'FAIL: triggers differ. got: %', array_to_string(v_got, '; ');
   end if;
 
-  -- 5. anon: no table or column privilege in public, no schema pilot
-  select string_agg(c.relname || ':' || a.privilege_type, ', ') into v_extra
+  -- 5. anon and PUBLIC (grantee 0, inherited by every role): no table or
+  --    column privilege in public / pilot, no schema pilot
+  select string_agg(c.relname || ':' || a.privilege_type || ' to '
+                    || case when a.grantee = 0 then 'PUBLIC' else 'anon' end, ', ') into v_extra
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   cross join lateral aclexplode(c.relacl) a
-  where n.nspname in ('public', 'pilot') and c.relkind = 'r' and a.grantee = v_anon;
+  where n.nspname in ('public', 'pilot') and c.relkind = 'r' and a.grantee in (0, v_anon);
   if v_extra is not null then
-    raise exception 'FAIL: anon has table privileges: %', v_extra;
+    raise exception 'FAIL: anon / PUBLIC have table privileges: %', v_extra;
   end if;
-  select string_agg(c.relname || '.' || at.attname, ', ') into v_extra
+  select string_agg(c.relname || '.' || at.attname || ':' || a.privilege_type || ' to '
+                    || case when a.grantee = 0 then 'PUBLIC' else 'anon' end, ', ') into v_extra
   from pg_attribute at join pg_class c on c.oid = at.attrelid
   join pg_namespace n on n.oid = c.relnamespace
   cross join lateral aclexplode(at.attacl) a
-  where n.nspname in ('public', 'pilot') and not at.attisdropped and a.grantee = v_anon;
+  where n.nspname in ('public', 'pilot') and not at.attisdropped and a.grantee in (0, v_anon);
   if v_extra is not null then
-    raise exception 'FAIL: anon has column privileges: %', v_extra;
+    raise exception 'FAIL: anon / PUBLIC have column privileges: %', v_extra;
   end if;
   if has_schema_privilege('anon', 'pilot', 'usage')
      or has_schema_privilege('authenticated', 'pilot', 'usage') then
