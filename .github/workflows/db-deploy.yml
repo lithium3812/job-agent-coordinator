@@ -13,6 +13,8 @@ name: DB deploy (production migrations)
 #                    dry run -> db push -> verify history
 #   repair-baseline  record the baseline as applied (metadata only, once)
 #   drift-check      read-only: prod schema vs migrations, history diff
+#   repair-stray     mark ONE stray history row (remote version with no
+#                    local file) as reverted (metadata only)
 #
 # Helper logic (history parsing, pending/stray, destructive gate) lives in
 # tool/db_deploy_plan.py and is unit-tested; this file only orchestrates.
@@ -33,12 +35,16 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "deploy | repair-baseline | drift-check"
+        description: "deploy | repair-baseline | drift-check | repair-stray"
         type: choice
-        options: [deploy, repair-baseline, drift-check]
+        options: [deploy, repair-baseline, drift-check, repair-stray]
         default: deploy
       confirm_destructive:
         description: "Version (14 digits) of the ONE pending destructive migration to apply"
+        type: string
+        default: ""
+      stray_version:
+        description: "repair-stray only: version (14 digits) of the ONE stray history row to mark reverted"
         type: string
         default: ""
 
@@ -65,6 +71,7 @@ env:
   # never carry a destructive confirmation.
   ACTION: ${{ github.event_name == 'push' && 'deploy' || inputs.action }}
   CONFIRM_DESTRUCTIVE: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_destructive || '' }}
+  STRAY_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.stray_version || '' }}
   MIGRATIONS_DIR: supabase/migrations
   # Plain CLI output for tool/db_deploy_plan.py (which also strips ANSI).
   NO_COLOR: "1"
@@ -90,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$ACTION" in
-            deploy|repair-baseline|drift-check) ;;
+            deploy|repair-baseline|drift-check|repair-stray) ;;
             *) echo "::error::unknown action '$ACTION'"; exit 1 ;;
           esac
           if [ "$GITHUB_REF" != "refs/heads/master" ]; then
@@ -99,6 +106,14 @@ jobs:
           fi
           if [ -n "$CONFIRM_DESTRUCTIVE" ] && ! [[ "$CONFIRM_DESTRUCTIVE" =~ ^[0-9]{14}$ ]]; then
             echo "::error::confirm_destructive must be a 14-digit migration version"
+            exit 1
+          fi
+          if [ "$ACTION" = "repair-stray" ] && ! [[ "$STRAY_VERSION" =~ ^[0-9]{14}$ ]]; then
+            echo "::error::repair-stray needs stray_version (14 digits)"
+            exit 1
+          fi
+          if [ "$ACTION" != "repair-stray" ] && [ -n "$STRAY_VERSION" ]; then
+            echo "::error::stray_version is only for action=repair-stray"
             exit 1
           fi
           echo "action=$ACTION ref=$GITHUB_REF event=$GITHUB_EVENT_NAME confirm_destructive=${CONFIRM_DESTRUCTIVE:-<none>}"
@@ -177,6 +192,43 @@ jobs:
             echo
             echo "Pending (applied by the next deploy): ${pending:-none}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # ---------------------------------------------------------------
+      # action=repair-stray
+      # ---------------------------------------------------------------
+      - name: "repair-stray: mark one stray history row as reverted"
+        if: env.ACTION == 'repair-stray'
+        # A remote history row with no local migration file makes
+        # `supabase db push` refuse to run. This marks exactly the given
+        # version as reverted, which only removes its row from
+        # supabase_migrations.schema_migrations (no DDL, no data change).
+        # Refuses unless the version is a stray row right now: in remote
+        # history and with no file in supabase/migrations/.
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          stray="$(python3 tool/db_deploy_plan.py stray "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR")"
+          if ! grep -qx "$STRAY_VERSION" <<<"$stray"; then
+            echo "::error::$STRAY_VERSION is not a stray history row (stray now: ${stray:-none}); nothing changed"
+            exit 1
+          fi
+          supabase migration repair "$STRAY_VERSION" --status reverted --yes --remote="$SUPABASE_DB_URL"
+          echo "Stray history row \`$STRAY_VERSION\` marked as reverted (metadata only)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "repair-stray: verify"
+        if: env.ACTION == 'repair-stray'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          supabase migration list --remote="$SUPABASE_DB_URL" 2>&1 | tee "$RUNNER_TEMP/list-after.txt"
+          if python3 tool/db_deploy_plan.py has "$RUNNER_TEMP/list-after.txt" "$STRAY_VERSION"; then
+            echo "::error::$STRAY_VERSION is still in remote history after repair"
+            exit 1
+          fi
+          stray="$(python3 tool/db_deploy_plan.py stray "$RUNNER_TEMP/list-after.txt" "$MIGRATIONS_DIR" | tr '\n' ' ' | xargs)"
+          echo "Remaining stray rows: ${stray:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # ---------------------------------------------------------------
       # action=drift-check (read-only)
