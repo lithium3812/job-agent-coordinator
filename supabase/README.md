@@ -94,12 +94,19 @@ Actions (`workflow_dispatch` input `action`; a push always means `deploy`):
   shadow database built from `migrations/`) and lists pending versions
   and stray history rows in the run summary. A non-empty diff or a
   failing diff tool is a warning, not a failure. Master only.
+- **`repair-stray`**: marks ONE stray history row (a remote version with no
+  local file, input `stray_version`) as reverted with `supabase migration
+  repair --status reverted`, which only removes that row from
+  `supabase_migrations.schema_migrations` (no DDL, no data change).
+  Refuses unless the version is a stray row at that moment, then verifies
+  it is gone. Master only.
 
 ```sh
 gh workflow run db-deploy.yml --ref master -f action=drift-check
 gh workflow run db-deploy.yml --ref master -f action=repair-baseline
 gh workflow run db-deploy.yml --ref master -f action=deploy
 gh workflow run db-deploy.yml --ref master -f action=deploy -f confirm_destructive=<version>
+gh workflow run db-deploy.yml --ref master -f action=repair-stray -f stray_version=<version>
 ```
 
 ### Destructive migrations
@@ -175,7 +182,7 @@ run the baseline against production), so the first push-triggered deploy
 after this workflow lands fails at the baseline guard by design. Stray
 history rows (remote versions with no local file, e.g. from earlier MCP
 `apply_migration` calls) are listed by `drift-check`; mark them
-`--status reverted <version>` by hand with the CLI. Production is known
+reverted with the `repair-stray` action (one version per run). Production is known
 to have one: `20261210091019` (hold_notification_pilot, applied through
 MCP on 2026-12-10, see `legacy/schema.sql`). `supabase db push` refuses
 to run while remote history has versions with no local file, so it has
