@@ -6,7 +6,9 @@
 --   be applied to an EMPTY Supabase database. It replaces the
 --   hand-maintained supabase/legacy/schema.sql (kept unchanged there as
 --   history). Every later schema change is a new file in
---   supabase/migrations/, never an edit to this one.
+--   supabase/migrations/, never an edit to this one. (The one exception
+--   was before it was recorded anywhere: on 2027-01-02 it was corrected to
+--   match production after the first drift-check; see below.)
 --
 -- How it was built
 --   From legacy/schema.sql, section by section, keeping the FINAL state
@@ -49,13 +51,42 @@
 -- seeker and to connected agents; hold details only to the seeker and the
 -- owning agent, other agents get anonymous busy blocks; deny by default.
 --
--- Default privileges: on Supabase, objects created by postgres in schema
--- public get grants to anon / authenticated / service_role by default
--- (tables: all privileges; functions: EXECUTE). That is why every table
--- below revokes first and grants back the minimum, and most functions
--- revoke EXECUTE. is_approved_agent(), touch_updated_at() and
--- holds_before_insert() keep the default EXECUTE grants, exactly as in
--- production.
+-- Cross-check with production (2027-01-01, drift-check run 53083185954,
+-- read-only, before repair-baseline): the schema matched except for the
+-- points below, which this file was then corrected to match.
+--   * Default privileges of role postgres in schema public: production
+--     gives new tables only MAINTAIN, REFERENCES, TRIGGER, TRUNCATE to
+--     anon / authenticated / service_role, and new functions and sequences
+--     nothing (EXECUTE on functions then comes only from PUBLIC, the
+--     Postgres default). A fresh local Supabase image grants ALL, so the
+--     same defaults are set first, below; every object created after them
+--     gets production's grants. Later migrations therefore get the same
+--     grants in CI as in production.
+--   * RLS is enabled on pilot.hold_response_notifications and
+--     pilot.hold_release_notifications (not on pilot.settings or
+--     pilot.hold_notifications); no policies, no API grants.
+--   * Expected, not reproduced here: production also has Supabase's
+--     platform function public.rls_auto_enable() and the event trigger
+--     ensure_rls (the dashboard feature that enables RLS on new public
+--     tables). Supabase manages them, so drift-check keeps showing them
+--     (supabase/README.md).
+-- Grants that are not explicit below: tables keep the defaults above for
+-- service_role; functions are executable through PUBLIC unless revoked
+-- (is_approved_agent() and touch_updated_at() are; holds_before_insert()
+-- revokes PUBLIC, as in production).
+
+-- ---------------------------------------------------------------------------
+-- Default privileges (production's values; see above)
+-- ---------------------------------------------------------------------------
+alter default privileges for role postgres in schema public
+  revoke all on tables from anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  revoke all on functions from anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  revoke all on sequences from anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  grant maintain, references, trigger, truncate on tables
+  to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- Extensions
@@ -228,6 +259,11 @@ revoke all on pilot.settings, pilot.hold_notifications,
   pilot.hold_response_notifications, pilot.hold_release_notifications
   from public, anon, authenticated;
 
+-- As in production (no policies: only the owner and security-definer
+-- functions reach these rows).
+alter table pilot.hold_response_notifications enable row level security;
+alter table pilot.hold_release_notifications  enable row level security;
+
 -- ---------------------------------------------------------------------------
 -- Functions
 -- ---------------------------------------------------------------------------
@@ -374,7 +410,9 @@ revoke all on function public.respond_to_hold(uuid, text, text) from public, ano
 grant execute on function public.respond_to_hold(uuid, text, text) to authenticated;
 
 -- Pilot auto-connection of new agents (kill switch:
--- pilot.settings.auto_link_agents).
+-- pilot.settings.auto_link_agents). No settings row or flag off: the agent
+-- row is created without a link. (The body has no comments, as in
+-- production.)
 create or replace function public.pilot_link_new_agent()
 returns trigger
 language plpgsql
@@ -385,7 +423,7 @@ begin
   insert into public.seeker_agents (seeker_id, agent_id)
   select s.seeker_id, new.id from pilot.settings s where s.auto_link_agents
   on conflict do nothing;
-  return new; -- no settings row or flag off: agent row created, no link
+  return new;
 end;
 $$;
 revoke all on function public.pilot_link_new_agent() from public, anon, authenticated;
@@ -768,9 +806,9 @@ create policy "seeker deletes confirmed, owning agent deletes held"
 -- ---------------------------------------------------------------------------
 -- Data API grants (minimal set; RLS above still decides the rows)
 -- ---------------------------------------------------------------------------
--- Default privileges hand every table privilege (TRUNCATE included, which
--- bypasses RLS) to anon and authenticated, so everything is revoked first.
--- anon ends with no grants at all.
+-- The default privileges above still hand TRUNCATE (which bypasses RLS),
+-- REFERENCES, TRIGGER and MAINTAIN to anon and authenticated, so
+-- everything is revoked first. anon ends with no grants at all.
 revoke all on public.seekers, public.agents, public.seeker_agents,
   public.progress_records, public.holds
   from anon, authenticated;

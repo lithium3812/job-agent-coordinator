@@ -215,7 +215,7 @@ jobs:
             elif [ -z "$(tr -d '[:space:]' <"$diff_out")" ]; then
               echo "No drift detected: production matches supabase/migrations/."
             else
-              echo "**Drift detected** (SQL that would make production match the migrations):"
+              echo "**Drift detected.** SQL that would turn a database built from supabase/migrations/ into production (what production has that the migrations lack, or the reverse). Expected: public.rls_auto_enable() and event trigger ensure_rls (Supabase platform, see supabase/README.md)."
               echo
               echo '```sql'; cap "$diff_out"; echo '```'
             fi
