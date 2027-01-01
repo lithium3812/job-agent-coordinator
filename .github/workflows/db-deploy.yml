@@ -210,7 +210,8 @@ jobs:
           set -euo pipefail
           stray="$(python3 tool/db_deploy_plan.py stray "$RUNNER_TEMP/list-before.txt" "$MIGRATIONS_DIR")"
           if ! grep -qx "$STRAY_VERSION" <<<"$stray"; then
-            echo "::error::$STRAY_VERSION is not a stray history row (stray now: ${stray:-none}); nothing changed"
+            stray_one_line="$(tr '\n' ' ' <<<"$stray" | xargs)"
+            echo "::error::$STRAY_VERSION is not a stray history row (stray now: ${stray_one_line:-none}); nothing changed"
             exit 1
           fi
           supabase migration repair "$STRAY_VERSION" --status reverted --yes --remote="$SUPABASE_DB_URL"
