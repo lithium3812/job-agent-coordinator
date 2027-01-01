@@ -30,9 +30,11 @@ only to show how production got to the baseline.
 2. Follow the existing rules: the access model in `CLAUDE.md` (deny by
    default); RLS on every public table; every new table revokes all from
    anon / authenticated first and grants back only what `web/app.js` uses
-   (Supabase's default privileges hand every privilege, TRUNCATE included,
-   to anon / authenticated on new public tables, and EXECUTE on new
-   functions); functions that are not API get
+   (production's default privileges, which the baseline sets, still hand
+   TRUNCATE, REFERENCES, TRIGGER and MAINTAIN to anon / authenticated /
+   service_role on new public tables, and new functions are executable
+   through PUBLIC); an RPC gets an explicit `grant execute ... to
+   authenticated` (or `service_role`); functions that are not API get
    `revoke all on function ... from public, anon, authenticated`; one
    signature per RPC; and expand -> migrate -> contract across PRs while
    an older `app.js` may still be open in browsers. When RLS,
@@ -184,8 +186,29 @@ it is the cross-check of this baseline against production (Issue #16).
 If it shows a diff, fix it in the migrations (a PR) before marking the
 baseline. The baseline was checked locally against a replay of
 `legacy/schema.sql` (identical `pg_dump --schema-only` of public, pilot
-and net; RLS matrix 71 passed on both), but not against production
-itself.
+and net; RLS matrix 71 passed on both). The first drift-check against
+production (2027-01-01, run 53083185954) found three differences, and the
+baseline was corrected to match before anything was recorded in
+production (the one edit to a merged migration, allowed only because the
+baseline had not been applied or recorded anywhere):
+
+- default privileges of `postgres` in `public` (production: new tables
+  get only MAINTAIN, REFERENCES, TRIGGER, TRUNCATE for anon /
+  authenticated / service_role; new functions and sequences nothing), and
+  the grants that follow from them (service_role on the public tables, no
+  direct EXECUTE on functions beyond the explicit grants);
+- RLS enabled on `pilot.hold_response_notifications` and
+  `pilot.hold_release_notifications`;
+- a comment inside `pilot_link_new_agent()` that production does not have.
+
+`tests/smoke.sql` (section 9) asserts the first two, so CI keeps
+matching production.
+
+Expected drift (not in the migrations): production has Supabase's
+platform function `public.rls_auto_enable()` and the event trigger
+`ensure_rls` (the dashboard feature that turns on RLS for new public
+tables). Supabase manages them, so every drift-check shows them as a
+difference; anything else in the diff is real drift.
 
 ## Rebuild from scratch
 
